@@ -1,0 +1,11 @@
+{
+  "type": "Feature",
+  "properties": {
+    "name": "Altamira clearing (control: documented loss)",
+    "source": "INPE DETER alert 26204_curr, class DESMATAMENTO_CR, 3.28 km2, view_date 2026-08-05, AMAZONIA-1 WFI",
+    "note": "Parcel = alert bounding box padded ~300 m. Used as the 'loss' control."
+  },
+  "geometry": {"type": "Polygon", "coordinates": [[
+    [-53.8176, -5.8338], [-53.7833, -5.8338], [-53.7833, -5.8000], [-53.8176, -5.8000], [-53.8176, -5.8338]
+  ]]}
+}

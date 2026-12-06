@@ -1,0 +1,316 @@
+// Package store keeps parcels, analyses, payment periods and their event log in SQLite (WAL).
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct{ db *sql.DB }
+
+const schema = `
+CREATE TABLE IF NOT EXISTS parcels (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, geojson TEXT NOT NULL,
+  area_ha REAL NOT NULL, source TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS analyses (
+  id TEXT PRIMARY KEY, parcel_id TEXT NOT NULL REFERENCES parcels(id),
+  period_start TEXT NOT NULL, period_end TEXT NOT NULL,
+  job TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+  bundle TEXT NOT NULL DEFAULT '', bundle_sha256 TEXT NOT NULL DEFAULT '', overlay TEXT NOT NULL DEFAULT '',
+  anchor_tx TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS analyses_parcel ON analyses(parcel_id, period_start);
+CREATE TABLE IF NOT EXISTS periods (
+  id TEXT PRIMARY KEY, parcel_id TEXT NOT NULL REFERENCES parcels(id),
+  period_start TEXT NOT NULL, period_end TEXT NOT NULL, amount_shannon INTEGER NOT NULL,
+  state TEXT NOT NULL, payment_hash TEXT NOT NULL DEFAULT '', preimage TEXT NOT NULL DEFAULT '',
+  invoice TEXT NOT NULL DEFAULT '', analysis_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS periods_parcel ON periods(parcel_id, period_start);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, period_id TEXT NOT NULL, ts TEXT NOT NULL,
+  kind TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS events_period ON events(period_id, id);
+`
+
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1) // single writer
+	if _, err := db.Exec(schema); err != nil {
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func NewID(prefix string) string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return prefix + "_" + hex.EncodeToString(b)
+}
+
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// ---- parcels
+
+type Parcel struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Kind      string  `json:"kind"` // preset | user
+	GeoJSON   string  `json:"-"`
+	AreaHa    float64 `json:"area_ha"`
+	Source    string  `json:"source"`
+	Note      string  `json:"note"`
+	CreatedAt string  `json:"created_at"`
+}
+
+func (s *Store) UpsertParcel(ctx context.Context, p *Parcel) error {
+	if p.CreatedAt == "" {
+		p.CreatedAt = now()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO parcels(id,name,kind,geojson,area_ha,source,note,created_at)
+		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, geojson=excluded.geojson,
+		area_ha=excluded.area_ha, source=excluded.source, note=excluded.note`,
+		p.ID, p.Name, p.Kind, p.GeoJSON, p.AreaHa, p.Source, p.Note, p.CreatedAt)
+	return err
+}
+
+const parcelCols = `id,name,kind,geojson,area_ha,source,note,created_at`
+
+func scanParcel(r interface{ Scan(...any) error }) (*Parcel, error) {
+	var p Parcel
+	err := r.Scan(&p.ID, &p.Name, &p.Kind, &p.GeoJSON, &p.AreaHa, &p.Source, &p.Note, &p.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &p, err
+}
+
+func (s *Store) GetParcel(ctx context.Context, id string) (*Parcel, error) {
+	return scanParcel(s.db.QueryRowContext(ctx, `SELECT `+parcelCols+` FROM parcels WHERE id=?`, id))
+}
+
+func (s *Store) ListParcels(ctx context.Context) ([]*Parcel, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+parcelCols+` FROM parcels ORDER BY kind='user', created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Parcel{}
+	for rows.Next() {
+		p, err := scanParcel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountUserParcels(ctx context.Context) (int, error) {
+	var n int
+	return n, s.db.QueryRowContext(ctx, `SELECT count(*) FROM parcels WHERE kind='user'`).Scan(&n)
+}
+
+// ---- analyses
+
+type Analysis struct {
+	ID           string `json:"id"`
+	ParcelID     string `json:"parcel_id"`
+	PeriodStart  string `json:"period_start"`
+	PeriodEnd    string `json:"period_end"`
+	Job          string `json:"job"`    // queued | running | done | failed
+	Result       string `json:"result"` // verified_intact | verified_intact_radar | needs_review | cloud_gap
+	Reason       string `json:"reason"`
+	Bundle       string `json:"-"` // canonical JSON exactly as hashed
+	BundleSHA256 string `json:"bundle_sha256"`
+	Overlay      string `json:"-"`
+	AnchorTx     string `json:"anchor_tx"`
+	Error        string `json:"error,omitempty"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+const analysisCols = `id,parcel_id,period_start,period_end,job,result,reason,bundle,bundle_sha256,overlay,anchor_tx,error,created_at,updated_at`
+
+func scanAnalysis(r interface{ Scan(...any) error }) (*Analysis, error) {
+	var a Analysis
+	err := r.Scan(&a.ID, &a.ParcelID, &a.PeriodStart, &a.PeriodEnd, &a.Job, &a.Result, &a.Reason, &a.Bundle,
+		&a.BundleSHA256, &a.Overlay, &a.AnchorTx, &a.Error, &a.CreatedAt, &a.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &a, err
+}
+
+func (s *Store) CreateAnalysis(ctx context.Context, a *Analysis) error {
+	a.CreatedAt, a.UpdatedAt = now(), now()
+	if a.Job == "" {
+		a.Job = "queued"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO analyses(`+analysisCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.ParcelID, a.PeriodStart, a.PeriodEnd, a.Job, a.Result, a.Reason, a.Bundle, a.BundleSHA256,
+		a.Overlay, a.AnchorTx, a.Error, a.CreatedAt, a.UpdatedAt)
+	return err
+}
+
+func (s *Store) SaveAnalysis(ctx context.Context, a *Analysis) error {
+	a.UpdatedAt = now()
+	_, err := s.db.ExecContext(ctx, `UPDATE analyses SET job=?,result=?,reason=?,bundle=?,bundle_sha256=?,overlay=?,
+		anchor_tx=?,error=?,updated_at=? WHERE id=?`, a.Job, a.Result, a.Reason, a.Bundle, a.BundleSHA256, a.Overlay,
+		a.AnchorTx, a.Error, a.UpdatedAt, a.ID)
+	return err
+}
+
+func (s *Store) GetAnalysis(ctx context.Context, id string) (*Analysis, error) {
+	return scanAnalysis(s.db.QueryRowContext(ctx, `SELECT `+analysisCols+` FROM analyses WHERE id=?`, id))
+}
+
+func (s *Store) ListAnalyses(ctx context.Context, parcelID string) ([]*Analysis, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+analysisCols+` FROM analyses WHERE parcel_id=? ORDER BY period_start, created_at`, parcelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Analysis{}
+	for rows.Next() {
+		a, err := scanAnalysis(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// FailStale marks jobs left running by a previous process as failed.
+func (s *Store) FailStale(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE analyses SET job='failed', error='interrupted by restart', updated_at=?
+		WHERE job IN ('queued','running')`, now()); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE periods SET error='interrupted by restart', updated_at=?
+		WHERE state NOT IN ('settled','refunded','failed') AND error=''`, now())
+	return err
+}
+
+// ---- periods
+
+type Period struct {
+	ID            string `json:"id"`
+	ParcelID      string `json:"parcel_id"`
+	PeriodStart   string `json:"period_start"`
+	PeriodEnd     string `json:"period_end"`
+	AmountShannon int64  `json:"amount_shannon"`
+	State         string `json:"state"`
+	PaymentHash   string `json:"payment_hash"`
+	Preimage      string `json:"-"`
+	Invoice       string `json:"invoice"`
+	AnalysisID    string `json:"analysis_id"`
+	Error         string `json:"error,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+const periodCols = `id,parcel_id,period_start,period_end,amount_shannon,state,payment_hash,preimage,invoice,analysis_id,error,created_at,updated_at`
+
+func scanPeriod(r interface{ Scan(...any) error }) (*Period, error) {
+	var p Period
+	err := r.Scan(&p.ID, &p.ParcelID, &p.PeriodStart, &p.PeriodEnd, &p.AmountShannon, &p.State, &p.PaymentHash,
+		&p.Preimage, &p.Invoice, &p.AnalysisID, &p.Error, &p.CreatedAt, &p.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &p, err
+}
+
+func (s *Store) CreatePeriod(ctx context.Context, p *Period) error {
+	p.CreatedAt, p.UpdatedAt = now(), now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO periods(`+periodCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ParcelID, p.PeriodStart, p.PeriodEnd, p.AmountShannon, p.State, p.PaymentHash, p.Preimage,
+		p.Invoice, p.AnalysisID, p.Error, p.CreatedAt, p.UpdatedAt)
+	return err
+}
+
+func (s *Store) SavePeriod(ctx context.Context, p *Period) error {
+	p.UpdatedAt = now()
+	_, err := s.db.ExecContext(ctx, `UPDATE periods SET state=?,payment_hash=?,preimage=?,invoice=?,analysis_id=?,
+		error=?,updated_at=? WHERE id=?`, p.State, p.PaymentHash, p.Preimage, p.Invoice, p.AnalysisID, p.Error,
+		p.UpdatedAt, p.ID)
+	return err
+}
+
+func (s *Store) GetPeriod(ctx context.Context, id string) (*Period, error) {
+	return scanPeriod(s.db.QueryRowContext(ctx, `SELECT `+periodCols+` FROM periods WHERE id=?`, id))
+}
+
+func (s *Store) ListPeriods(ctx context.Context, parcelID string) ([]*Period, error) {
+	q, args := `SELECT `+periodCols+` FROM periods ORDER BY created_at DESC LIMIT 200`, []any{}
+	if parcelID != "" {
+		q, args = `SELECT `+periodCols+` FROM periods WHERE parcel_id=? ORDER BY period_start, created_at`, []any{parcelID}
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Period{}
+	for rows.Next() {
+		p, err := scanPeriod(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ---- events
+
+type Event struct {
+	ID       int64  `json:"id"`
+	PeriodID string `json:"period_id"`
+	TS       string `json:"ts"`
+	Kind     string `json:"kind"`
+	Detail   string `json:"detail"`
+}
+
+func (s *Store) AddEvent(ctx context.Context, periodID, kind, detail string) {
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO events(period_id,ts,kind,detail) VALUES(?,?,?,?)`, periodID, now(), kind, detail)
+}
+
+func (s *Store) ListEvents(ctx context.Context, periodID string) ([]*Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,period_id,ts,kind,detail FROM events WHERE period_id=? ORDER BY id`, periodID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Event{}
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.PeriodID, &e.TS, &e.Kind, &e.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}

@@ -1,0 +1,37 @@
+# --- secrets and node state (live only on the server) ---
+.env
+.env.*
+!.env.example
+!.env.*.example
+# fnn node data and wallet keys (fiber/<node>/ckb/key)
+fiber/
+# SQLite DB and anchor.key
+data/
+*.key
+*.pem
+*.log
+*.pid
+
+# --- build output / dependencies ---
+bin/
+backend/bin/
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.db-*
+
+# --- local tools / editor ---
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- personal drafts (not for judges); remove a line to publish it ---
+project.md
+readme.md
+submission.txt
+submission.vi.txt

@@ -1,0 +1,16 @@
+[Unit]
+Description=Keepwood API (Go)
+After=network-online.target keepwood-worker.service keepwood-fnn@funder.service keepwood-fnn@hub.service keepwood-fnn@steward.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=loctrantv
+WorkingDirectory=/www/wwwroot/keepwood
+EnvironmentFile=-/www/wwwroot/keepwood/.env.api
+ExecStart=/www/wwwroot/keepwood/bin/keepwood-api
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

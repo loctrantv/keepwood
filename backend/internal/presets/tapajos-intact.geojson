@@ -1,0 +1,11 @@
+{
+  "type": "Feature",
+  "properties": {
+    "name": "Tapajos National Forest interior (control: intact)",
+    "source": "Floresta Nacional do Tapajos, Para. Interior block away from roads and river edge.",
+    "note": "Chosen as the 'intact' control; confirmed by keepwood analysis, see docs."
+  },
+  "geometry": {"type": "Polygon", "coordinates": [[
+    [-55.0500, -3.3700], [-55.0200, -3.3700], [-55.0200, -3.3400], [-55.0500, -3.3400], [-55.0500, -3.3700]
+  ]]}
+}

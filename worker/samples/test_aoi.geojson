@@ -1,0 +1,13 @@
+{
+  "type": "Feature",
+  "properties": {
+    "name": "sample-only",
+    "note": "Arbitrary ~2x2 km box in Para, Brazil, used only to test STAC search. NOT a chosen control parcel."
+  },
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [[
+      [-55.500, -7.000], [-55.482, -7.000], [-55.482, -6.982], [-55.500, -6.982], [-55.500, -7.000]
+    ]]
+  }
+}
