@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Queue monthly payout periods for the preset control parcels (demo history).
+# Usage (on the server): scripts/seed_periods.sh [year] [first_month] [last_month] [amount_ckb]
+# Needs KW_ADMIN_TOKEN in .env.api (skips the public rate limit). Jobs run one at a time in the API.
+set -euo pipefail
+ROOT="${KEEPWOOD_ROOT:-/www/wwwroot/keepwood}"
+API="${KW_API:-http://127.0.0.1:8790}"
+TOKEN="$(grep -E '^KW_ADMIN_TOKEN=' "$ROOT/.env.api" | cut -d= -f2-)"
+[ -n "$TOKEN" ] || { echo "set KW_ADMIN_TOKEN in $ROOT/.env.api first"; exit 1; }
+YEAR="${1:-2026}"; FIRST="${2:-1}"; LAST="${3:-11}"; AMT="${4:-2}"
+for m in $(seq "$FIRST" "$LAST"); do
+  start=$(printf '%s-%02d-01' "$YEAR" "$m")
+  end=$(date -d "$start +1 month -1 day" +%F)
+  for parcel in tapajos-intact altamira-loss; do
+    r=$(curl -s -X POST "$API/api/parcels/$parcel/periods" -H "Content-Type: application/json" -H "X-Admin-Token: $TOKEN" \
+      -d "{\"start\":\"$start\",\"end\":\"$end\",\"amount_ckb\":$AMT}")
+    echo "$parcel $start..$end -> $(echo "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("id") or d.get("error"))')"
+  done
+done

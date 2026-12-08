@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -92,7 +93,7 @@ func (a *API) cors(next http.Handler) http.Handler {
 					w.Header().Set("Vary", "Origin")
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token")
 				break
 			}
 		}
@@ -114,6 +115,10 @@ func newLimiter() *limiter { return &limiter{hits: map[string][]time.Time{}} }
 
 func (a *API) rate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if t := r.Header.Get("X-Admin-Token"); a.cfg.AdminToken != "" && subtle.ConstantTimeCompare([]byte(t), []byte(a.cfg.AdminToken)) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
 		ip := r.RemoteAddr
 		now := time.Now()
 		a.lim.mu.Lock()
@@ -263,15 +268,48 @@ func (a *API) createParcel(w http.ResponseWriter, r *http.Request) {
 
 // ---------- analyses
 
+// summary carries the few bundle numbers lists need, so clients do not fetch whole bundles.
+type summary struct {
+	LossHa           *float64 `json:"loss_ha"`
+	CleanShare       *float64 `json:"clean_share"`
+	BaselineForestHa *float64 `json:"baseline_forest_ha"`
+	VHChangeDB       *float64 `json:"vh_change_db,omitempty"`
+}
+
+func summarize(bundle string) *summary {
+	var b struct {
+		Sources struct {
+			Sentinel2 struct {
+				LossHa           *float64 `json:"loss_ha"`
+				CleanShare       *float64 `json:"clean_share"`
+				BaselineForestHa *float64 `json:"baseline_forest_ha"`
+			} `json:"sentinel2"`
+			Sentinel1 *struct {
+				VHChangeDB *float64 `json:"vh_change_db"`
+			} `json:"sentinel1"`
+		} `json:"sources"`
+	}
+	if bundle == "" || json.Unmarshal([]byte(bundle), &b) != nil {
+		return nil
+	}
+	s2 := b.Sources.Sentinel2
+	out := &summary{LossHa: s2.LossHa, CleanShare: s2.CleanShare, BaselineForestHa: s2.BaselineForestHa}
+	if b.Sources.Sentinel1 != nil {
+		out.VHChangeDB = b.Sources.Sentinel1.VHChangeDB
+	}
+	return out
+}
+
 type analysisOut struct {
 	*store.Analysis
+	Summary    *summary        `json:"summary,omitempty"`
 	Overlay    json.RawMessage `json:"overlay,omitempty"`
 	Bundle     json.RawMessage `json:"bundle,omitempty"`
 	ExplorerTx string          `json:"explorer_tx,omitempty"`
 }
 
 func (a *API) analysisView(an *store.Analysis, full bool) analysisOut {
-	o := analysisOut{Analysis: an}
+	o := analysisOut{Analysis: an, Summary: summarize(an.Bundle)}
 	if an.AnchorTx != "" {
 		o.ExplorerTx = a.cfg.ExplorerTx + an.AnchorTx
 	}

@@ -16,6 +16,7 @@ type Config struct {
 	StewardRPC    string
 	CORSOrigins   []string // allowed origins, "*" for any
 	ExplorerTx    string   // explorer URL prefix for tx hashes
+	AdminToken    string   // X-Admin-Token value that skips the rate limit (seeding scripts); empty = off
 }
 
 func env(k, def string) string {
@@ -37,5 +38,6 @@ func Load() Config {
 		StewardRPC:    env("KW_FIBER_STEWARD", "http://127.0.0.1:8247"),
 		CORSOrigins:   strings.Split(env("KW_CORS_ORIGINS", "*"), ","),
 		ExplorerTx:    env("KW_EXPLORER_TX", "https://testnet.explorer.nervos.org/transaction/"),
+		AdminToken:    env("KW_ADMIN_TOKEN", ""),
 	}
 }
