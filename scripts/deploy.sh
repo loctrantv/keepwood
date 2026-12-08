@@ -24,8 +24,8 @@ mkdir -p data && chmod 700 data
 [ -f data/anchor.key ] || { (umask 077; openssl rand -hex 32 > data/anchor.key); echo "created anchor key: fund its address from the faucet"; }
 
 echo "== systemd units + restart (sudo)"
-sudo bash scripts/install-systemd.sh worker
-sudo bash scripts/install-systemd.sh api
+# One sudo call (one password prompt): install units, restart worker + api. Fiber nodes are untouched.
+sudo bash -c "bash scripts/install-systemd.sh worker && bash scripts/install-systemd.sh api"
 
 echo "== health"
 sleep 3

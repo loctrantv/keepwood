@@ -6,9 +6,10 @@ Sentinel-2, Landsat and Sentinel-1 compare pixel by pixel.
 Rules (ALGO_VERSION below; thresholds are in the bundle so anyone can re-check):
   1. Sentinel-2 clean coverage >= MIN_CLEAN in the period:
        loss pixel = forest in baseline (NDVI >= FOREST_NDVI) and NDVI dropped >= NDVI_DROP
-       loss_ha >= LOSS_HA_MIN or loss share >= LOSS_SHARE_MIN -> needs_review, else verified_intact
-  2. Not enough clean Sentinel-2 but Sentinel-1 in both periods:
-       median VH (dB) drop over baseline forest <= -VH_DROP_DB -> needs_review, else verified_intact_radar
+       largest contiguous loss patch >= PATCH_HA_MIN or loss share >= LOSS_SHARE_MIN -> needs_review,
+       else verified_intact
+  2. Not enough clean Sentinel-2 but Sentinel-1 in both periods: same rule on pixels whose median VH (dB)
+     dropped >= VH_DROP_DB vs baseline -> needs_review, else verified_intact_radar
   3. Otherwise -> cloud_gap
 """
 from __future__ import annotations
@@ -27,22 +28,26 @@ import numpy as np
 import planetary_computer
 import rasterio
 from rasterio.enums import Resampling
-from rasterio.features import geometry_mask
+from rasterio.features import geometry_mask, sieve
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
 from shapely.geometry import mapping, shape
 
 from .stac_search import load_aoi, open_catalog
 
-ALGO_VERSION = "keepwood-ndvi-2"
-# Calibrated 2026-12-06 on the two control parcels (DETER 26204 Altamira: 297 ha vs 328 ha reported;
-# Tapajos interior: 0.0 ha). See docs/CONTROL_PARCELS.md.
+ALGO_VERSION = "keepwood-v4"
+# Calibrated 2026-12-08 on the control parcels in dry and rainy months (see docs/CONTROL_PARCELS.md).
+# v3 adds haze handling: v2 read thin cloud missed by SCL as forest loss (Tapajos Jan 2026: 217 ha false loss).
 FOREST_NDVI = 0.75
 NDVI_DROP = 0.20
 MIN_CLEAN = 0.60
-LOSS_HA_MIN = 1.0
-LOSS_SHARE_MIN = 0.02
-VH_DROP_DB = 1.5
+PATCH_HA_MIN = 3.0         # one contiguous patch this large = clearing (scattered haze specks are smaller)
+LOSS_SHARE_MIN = 0.02      # or this share of baseline forest lost in total
+CLOUD_BUFFER_PX = 3        # grow SCL cloud/shadow mask by 30 m (cloud edges)
+MIN_SCENE_CLEAN = 0.30     # skip scenes with less than 30% clean pixels over the AOI
+HAZE_BLUE_MAX = 0.07       # B02 surface reflectance above this = thin cloud / haze (forest is ~0.01-0.03)
+SIEVE_PX = 25              # drop loss clusters smaller than 0.25 ha (scattered haze, not clearing)
+VH_DROP_DB = 3.0           # per-pixel drop of median VH backscatter vs baseline (v3 used a parcel-wide 1.5 dB)
 MAX_S2_ITEMS = 6
 MAX_AREA_KM2 = 60.0
 PIXEL_M = 10.0
@@ -74,7 +79,8 @@ def carbon_estimate(forest_ha: float | None, loss_ha: float | None) -> dict:
     }
 
 
-S2_CLEAN_SCL = (4, 5, 6, 7, 11)          # vegetation, bare, water, unclassified, snow
+S2_CLEAN_SCL = (4, 5, 6)                 # vegetation, bare soil, water
+S2_CLOUD_SCL = (3, 8, 9, 10)             # cloud shadow, cloud medium/high probability, thin cirrus
 LANDSAT_BAD_BITS = (1, 3, 4, 5)          # dilated cloud, cloud, shadow, snow
 
 
@@ -122,6 +128,16 @@ def items(catalog, collection: str, geom, start: date, end: date, query=None, li
     return list(s.items())
 
 
+def dilate(mask: np.ndarray, px: int) -> np.ndarray:
+    """Grow a boolean mask by px pixels (4-neighbourhood), no SciPy needed."""
+    out = mask.copy()
+    for _ in range(px):
+        g = out.copy()
+        g[1:] |= out[:-1]; g[:-1] |= out[1:]; g[:, 1:] |= out[:, :-1]; g[:, :-1] |= out[:, 1:]
+        out = g
+    return out
+
+
 def ndvi(nir, red):
     with np.errstate(divide="ignore", invalid="ignore"):
         return (nir - red) / (nir + red)
@@ -133,10 +149,12 @@ def s2_composite(catalog, geom, grid, start, end):
     stack, used = [], []
     for it in cands[:MAX_S2_ITEMS]:
         scl = read(it.assets["SCL"].href, grid, Resampling.nearest, nodata=0)
-        clean = np.isin(scl, S2_CLEAN_SCL) & grid.inside
-        if clean.sum() == 0:
+        clean = np.isin(scl, S2_CLEAN_SCL) & ~dilate(np.isin(scl, S2_CLOUD_SCL), CLOUD_BUFFER_PX) & grid.inside
+        if clean.sum() / grid.inside.sum() < MIN_SCENE_CLEAN:
             continue
         off = 1000.0 if str(it.properties.get("s2:processing_baseline", "0")) >= "04.00" else 0.0
+        blue = (read(it.assets["B02"].href, grid, nodata=0) - off) / 10000.0
+        clean &= blue < HAZE_BLUE_MAX
         red = read(it.assets["B04"].href, grid, nodata=0) - off
         nir = read(it.assets["B08"].href, grid, nodata=0) - off
         v = np.where(clean, ndvi(nir, red), np.nan)
@@ -175,20 +193,42 @@ def landsat_composite(catalog, geom, grid, start, end):
         return np.nanmedian(np.stack(stack), axis=0), used
 
 
-def s1_vh_db(catalog, geom, grid, start, end, mask):
+def s1_vh_db(catalog, geom, grid, start, end):
+    """Per-pixel temporal median of VH backscatter in dB (median also damps speckle)."""
     cands = items(catalog, "sentinel-1-rtc", geom, start, end)
     cands.sort(key=lambda it: it.id)
-    vals, used = [], []
+    stack, used = [], []
     for it in cands[:6]:
         if "vh" not in it.assets:
             continue
         vh = read(it.assets["vh"].href, grid, Resampling.bilinear)
-        sel = mask & np.isfinite(vh) & (vh > 0)
-        if sel.sum() < 10:
+        ok = np.isfinite(vh) & (vh > 0) & grid.inside
+        if ok.sum() < 10:
             continue
-        vals.append(float(np.median(10 * np.log10(vh[sel]))))
+        stack.append(np.where(ok, 10 * np.log10(np.where(ok, vh, 1.0)), np.nan))
         used.append({"id": it.id, "datetime": it.properties["datetime"]})
-    return (float(np.median(vals)) if vals else None), used
+    if not stack:
+        return None, used
+    with np.errstate(all="ignore"):
+        return np.nanmedian(np.stack(stack), axis=0), used
+
+
+def patches_ha(mask: np.ndarray, grid: Grid) -> list[float]:
+    """Areas (ha) of 8-connected patches, largest first."""
+    if not mask.any():
+        return []
+    from rasterio.features import shapes
+    from shapely.geometry import shape as _shape
+    px_area = abs(grid.transform.a * grid.transform.e)
+    return sorted((round(_shape(g).area / px_area * grid.pixel_ha, 2)
+                   for g, v in shapes(mask.astype("uint8"), mask=mask, transform=grid.transform, connectivity=8) if v == 1),
+                  reverse=True)
+
+
+def clean_loss(loss: np.ndarray) -> np.ndarray:
+    if SIEVE_PX and loss.any():
+        loss = loss & sieve(loss.astype("uint8"), size=SIEVE_PX, connectivity=8).astype(bool)
+    return loss
 
 
 def share(mask, base):
@@ -239,7 +279,8 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     base_ok = np.isfinite(base) & grid.inside
     both = cur_ok & base_ok
     forest_base = both & (base >= FOREST_NDVI)
-    loss = forest_base & ((base - cur) >= NDVI_DROP)
+    loss = clean_loss(forest_base & ((base - cur) >= NDVI_DROP))
+    s2_patches = patches_ha(loss, grid)
     clean_share = round(float(cur_ok.sum() / n_inside), 4)
 
     s2 = {
@@ -252,6 +293,8 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "current_forest_ha": round(float((both & (cur >= FOREST_NDVI)).sum() * grid.pixel_ha), 2),
         "loss_ha": round(float(loss.sum() * grid.pixel_ha), 2),
         "loss_share": share(loss, forest_base),
+        "largest_patch_ha": s2_patches[0] if s2_patches else 0.0,
+        "patch_count": len(s2_patches),
         "median_ndvi": round(float(np.nanmedian(cur[cur_ok])), 4) if cur_ok.any() else None,
         "baseline_median_ndvi": round(float(np.nanmedian(base[base_ok])), 4) if base_ok.any() else None,
     }
@@ -259,27 +302,42 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     sources = {"sentinel2": s2}
     status, reason = None, None
     if clean_share >= MIN_CLEAN and forest_base.sum() > 0:
-        if s2["loss_ha"] >= LOSS_HA_MIN or s2["loss_share"] >= LOSS_SHARE_MIN:
+        if s2["largest_patch_ha"] >= PATCH_HA_MIN or s2["loss_share"] >= LOSS_SHARE_MIN:
             status = "needs_review"
-            reason = f"Sentinel-2: {s2['loss_ha']} ha of baseline forest lost NDVI >= {NDVI_DROP}"
+            reason = (f"Sentinel-2: {s2['loss_ha']} ha of baseline forest lost NDVI >= {NDVI_DROP} "
+                      f"(largest patch {s2['largest_patch_ha']} ha)")
         else:
             status = "verified_intact"
-            reason = f"Sentinel-2: {clean_share:.0%} clean pixels, loss {s2['loss_ha']} ha"
+            reason = f"Sentinel-2: {clean_share:.0%} clean pixels, no clearing patch (scattered change {s2['loss_ha']} ha)"
     else:
-        radar_mask = (base >= FOREST_NDVI) & base_ok if base_ok.any() else grid.inside
-        vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end, radar_mask)
-        vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end, radar_mask)
-        s1 = {"collection": "sentinel-1-rtc", "period_items": s1_cur, "baseline_items": s1_base,
-              "vh_db": round(vh_cur, 3) if vh_cur is not None else None,
-              "baseline_vh_db": round(vh_base, 3) if vh_base is not None else None}
+        # Where the optical baseline shows forest, test only there; otherwise the whole parcel.
+        radar_mask = ((base >= FOREST_NDVI) & base_ok) if (base_ok.sum() / n_inside) >= MIN_CLEAN else grid.inside
+        vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end)
+        vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end)
+        s1 = {"collection": "sentinel-1-rtc", "period_items": s1_cur, "baseline_items": s1_base}
         sources["sentinel1"] = s1
         if vh_cur is not None and vh_base is not None:
-            s1["vh_change_db"] = round(vh_cur - vh_base, 3)
-            if s1["vh_change_db"] <= -VH_DROP_DB:
-                status, reason = "needs_review", f"Sentinel-1: VH dropped {s1['vh_change_db']} dB"
+            d = vh_cur - vh_base
+            ok = radar_mask & np.isfinite(d)
+            rloss = clean_loss(ok & (d <= -VH_DROP_DB))
+            rp = patches_ha(rloss, grid)
+            s1.update({
+                "vh_db": round(float(np.nanmedian(vh_cur[ok])), 3) if ok.any() else None,
+                "baseline_vh_db": round(float(np.nanmedian(vh_base[ok])), 3) if ok.any() else None,
+                "vh_change_db": round(float(np.nanmedian(d[ok])), 3) if ok.any() else None,
+                "compared_ha": round(float(ok.sum() * grid.pixel_ha), 2),
+                "loss_ha": round(float(rloss.sum() * grid.pixel_ha), 2),
+                "loss_share": share(rloss, ok),
+                "largest_patch_ha": rp[0] if rp else 0.0,
+                "patch_count": len(rp),
+            })
+            loss = rloss  # overlay shows the radar loss pixels
+            if s1["largest_patch_ha"] >= PATCH_HA_MIN or s1["loss_share"] >= LOSS_SHARE_MIN:
+                status, reason = "needs_review", (f"Sentinel-1: {s1['loss_ha']} ha with VH drop >= {VH_DROP_DB} dB "
+                                                  f"(largest patch {s1['largest_patch_ha']} ha)")
             else:
                 status, reason = "verified_intact_radar", \
-                    f"Sentinel-2 only {clean_share:.0%} clean; Sentinel-1 VH change {s1['vh_change_db']} dB"
+                    f"Sentinel-2 only {clean_share:.0%} clean; Sentinel-1 shows no clearing patch"
         else:
             status, reason = "cloud_gap", f"Sentinel-2 only {clean_share:.0%} clean and no Sentinel-1 pair"
 
@@ -295,9 +353,17 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
 
     # Carbon kept = baseline forest still forest now (or baseline forest when optical is too cloudy);
     # emitted = Sentinel-2 loss. Unknown when Sentinel-2 could not measure loss this period.
-    s2_ok = clean_share >= MIN_CLEAN
-    kept_ha = round(max(s2["baseline_forest_ha"] - s2["loss_ha"], 0.0), 2) if s2_ok else s2["baseline_forest_ha"] or None
-    carbon = carbon_estimate(kept_ha, s2["loss_ha"] if s2_ok else None)
+    # Loss below the decision thresholds is treated as noise (counted as 0, not as emissions).
+    if status == "needs_review":
+        lost = s2["loss_ha"] if "sentinel1" not in sources else sources["sentinel1"]["loss_ha"]
+    elif status in ("verified_intact", "verified_intact_radar"):
+        lost = 0.0
+    else:
+        lost = None  # not measurable this period
+    kept_ha = round(max(s2["baseline_forest_ha"] - (lost or 0.0), 0.0), 2) if s2["baseline_forest_ha"] else None
+    carbon = carbon_estimate(kept_ha, lost)
+    if lost == 0.0 and s2["loss_ha"]:
+        carbon["note"] += f" {s2['loss_ha']} ha of NDVI change was below the detection thresholds and is not counted."
 
     bundle = {
         "schema": "keepwood.evidence/1",
@@ -309,8 +375,9 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "baseline": {"start": baseline_start.isoformat(), "end": baseline_end.isoformat()},
         "stac_api": "https://planetarycomputer.microsoft.com/api/stac/v1",
         "thresholds": {"forest_ndvi": FOREST_NDVI, "ndvi_drop": NDVI_DROP, "min_clean": MIN_CLEAN,
-                       "loss_ha_min": LOSS_HA_MIN, "loss_share_min": LOSS_SHARE_MIN,
-                       "vh_drop_db": VH_DROP_DB, "pixel_m": PIXEL_M},
+                       "patch_ha_min": PATCH_HA_MIN, "loss_share_min": LOSS_SHARE_MIN,
+                       "vh_drop_db": VH_DROP_DB, "pixel_m": PIXEL_M, "cloud_buffer_px": CLOUD_BUFFER_PX,
+                       "min_scene_clean": MIN_SCENE_CLEAN, "haze_blue_max": HAZE_BLUE_MAX, "sieve_px": SIEVE_PX},
         "sources": sources,
         "carbon_estimate": carbon,
         "status": status,

@@ -32,6 +32,8 @@ export interface S2Source {
   current_forest_ha: number;
   loss_ha: number;
   loss_share: number;
+  largest_patch_ha?: number;
+  patch_count?: number;
   median_ndvi: number | null;
   baseline_median_ndvi: number | null;
 }
@@ -55,6 +57,9 @@ export interface Bundle {
       vh_db: number | null;
       baseline_vh_db: number | null;
       vh_change_db?: number;
+      loss_ha?: number;
+      loss_share?: number;
+      largest_patch_ha?: number;
     };
     landsat_history?: { collection: string; year: number; items: { id: string }[]; clean_share: number; forest_ha: number };
   };

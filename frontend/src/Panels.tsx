@@ -362,7 +362,14 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
           <div className="stats">
             <div><span>Clean pixels</span><b>{pct(s2.clean_share)}</b></div>
             <div><span>Forest (baseline)</span><b>{fmtHa(s2.baseline_forest_ha)}</b></div>
-            <div className={s2.loss_ha > 0 ? "bad" : "ok"}><span>Forest loss</span><b>{fmtHa(s2.loss_ha)}</b></div>
+            {s1?.loss_ha != null ? (
+              <div className={a.result === "needs_review" ? "bad" : "ok"}><span>Forest loss (radar)</span><b>{fmtHa(s1.loss_ha)}</b></div>
+            ) : (
+              <div className={a.result === "needs_review" ? "bad" : "ok"}>
+                <span>Forest loss · largest patch</span>
+                <b>{fmtHa(s2.loss_ha)} <small>· {fmtHa(s2.largest_patch_ha ?? 0)}</small></b>
+              </div>
+            )}
             <div><span>Median NDVI</span><b>{s2.median_ndvi?.toFixed(2)} <small>vs {s2.baseline_median_ndvi?.toFixed(2)}</small></b></div>
           </div>
           <div className="row gap small layers">
@@ -397,7 +404,10 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
           <SceneList title={`Sentinel-2 L2A · period (${s2?.period_items.length ?? 0})`} coll="sentinel-2-l2a" items={s2?.period_items ?? []} />
           <SceneList title={`Sentinel-2 L2A · baseline (${s2?.baseline_items.length ?? 0})`} coll="sentinel-2-l2a" items={s2?.baseline_items ?? []} />
           {s1 && <>
-            <div className="small">Sentinel-1 VH: {s1.vh_db ?? "–"} dB vs {s1.baseline_vh_db ?? "–"} dB {s1.vh_change_db != null && <b>({s1.vh_change_db > 0 ? "+" : ""}{s1.vh_change_db} dB)</b>}</div>
+            <div className="small">
+              Sentinel-1 radar (optical too cloudy): median VH {s1.vh_db ?? "–"} dB vs {s1.baseline_vh_db ?? "–"} dB.
+              {s1.loss_ha != null && <> Pixels dropping ≥ {b.thresholds.vh_drop_db} dB: {fmtHa(s1.loss_ha)}, largest patch {fmtHa(s1.largest_patch_ha ?? 0)}.</>}
+            </div>
             <SceneList title={`Sentinel-1 RTC · period (${s1.period_items.length})`} coll="sentinel-1-rtc" items={s1.period_items} />
           </>}
           {ls && <div className="small">Landsat {ls.year} history: {fmtHa(ls.forest_ha)} forest ({ls.items.length} scenes)</div>}
