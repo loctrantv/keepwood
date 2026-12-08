@@ -58,6 +58,18 @@ export interface Bundle {
     };
     landsat_history?: { collection: string; year: number; items: { id: string }[]; clean_share: number; forest_ha: number };
   };
+  carbon_estimate?: {
+    method: string;
+    agb_t_dm_per_ha: number;
+    root_shoot_ratio: number;
+    carbon_fraction: number;
+    tco2e_per_ha: number;
+    forest_ha: number | null;
+    stock_tco2e: number | null;
+    loss_ha: number | null;
+    emitted_tco2e: number | null;
+    note: string;
+  };
   status: Result;
   reason: string;
 }
@@ -78,7 +90,7 @@ export interface Analysis {
   updated_at: string;
   overlay?: Overlay;
   bundle?: Bundle;
-  summary?: { loss_ha: number | null; clean_share: number | null; baseline_forest_ha: number | null; vh_change_db?: number };
+  summary?: { loss_ha: number | null; clean_share: number | null; baseline_forest_ha: number | null; vh_change_db?: number; stock_tco2e?: number; emitted_tco2e?: number };
 }
 
 export type PeriodState =

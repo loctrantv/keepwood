@@ -274,6 +274,8 @@ type summary struct {
 	CleanShare       *float64 `json:"clean_share"`
 	BaselineForestHa *float64 `json:"baseline_forest_ha"`
 	VHChangeDB       *float64 `json:"vh_change_db,omitempty"`
+	StockTCO2e       *float64 `json:"stock_tco2e,omitempty"`
+	EmittedTCO2e     *float64 `json:"emitted_tco2e,omitempty"`
 }
 
 func summarize(bundle string) *summary {
@@ -288,6 +290,10 @@ func summarize(bundle string) *summary {
 				VHChangeDB *float64 `json:"vh_change_db"`
 			} `json:"sentinel1"`
 		} `json:"sources"`
+		Carbon *struct {
+			StockTCO2e   *float64 `json:"stock_tco2e"`
+			EmittedTCO2e *float64 `json:"emitted_tco2e"`
+		} `json:"carbon_estimate"`
 	}
 	if bundle == "" || json.Unmarshal([]byte(bundle), &b) != nil {
 		return nil
@@ -296,6 +302,9 @@ func summarize(bundle string) *summary {
 	out := &summary{LossHa: s2.LossHa, CleanShare: s2.CleanShare, BaselineForestHa: s2.BaselineForestHa}
 	if b.Sources.Sentinel1 != nil {
 		out.VHChangeDB = b.Sources.Sentinel1.VHChangeDB
+	}
+	if b.Carbon != nil {
+		out.StockTCO2e, out.EmittedTCO2e = b.Carbon.StockTCO2e, b.Carbon.EmittedTCO2e
 	}
 	return out
 }

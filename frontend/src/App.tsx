@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import MapView from "./MapView";
+import Notice, { NOTICE_KEY } from "./Notice";
 import { Analysis, Parcel, Status, api } from "./api";
 import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail } from "./Panels";
 
@@ -23,6 +24,13 @@ export default function App() {
   const [draft, setDraft] = useState<[number, number][]>([]);
   const [draftName, setDraftName] = useState("");
   const [drawErr, setDrawErr] = useState("");
+  const [showNotice, setShowNotice] = useState(() => {
+    try { return localStorage.getItem(NOTICE_KEY) !== "1"; } catch { return true; }
+  });
+  const closeNotice = useCallback(() => {
+    try { localStorage.setItem(NOTICE_KEY, "1"); } catch { /* private mode */ }
+    setShowNotice(false);
+  }, []);
 
   const loadParcels = useCallback(() => api.parcels().then(setParcels).catch((e) => setApiErr(e.message)), []);
   useEffect(() => { loadParcels(); }, [loadParcels]);
@@ -69,10 +77,13 @@ export default function App() {
           <img src="/favicon.svg" alt="" /> <b>Keepwood</b>
           <span className="tag">Satellite-verified forest payouts on Fiber</span>
         </div>
+        <div className="row gap">
+        <button className="about" onClick={() => setShowNotice(true)}>About</button>
         <button className="net" onClick={() => go({ kind: "network" })} title="Fiber nodes and anchor wallet">
           <span className={`led ${nodesOnline === 3 ? "on" : nodesOnline ? "warn" : "off"}`} />
           CKB testnet · Fiber {nodesOnline}/3 · worker {status?.worker_ok ? "ok" : "–"}
         </button>
+        </div>
       </header>
 
       <aside className="side">
@@ -158,6 +169,7 @@ export default function App() {
             onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: view.parcelId })} />
         )}
       </section>
+      {showNotice && <Notice onClose={closeNotice} />}
     </div>
   );
 }
@@ -177,10 +189,21 @@ function Intro({ presets, onPick }: { presets: Parcel[]; onPick: (id: string) =>
         <li><b>Prove</b> The Evidence Bundle hash is written to CKB before any money moves.</li>
         <li><b>Pay or refund</b> Verified: release the key, steward is paid in seconds. Otherwise: cancel, funder refunded instantly.</li>
       </ol>
+      <div className="card small netzero">
+        <div className="strong">For net-zero programs</div>
+        <p className="muted">
+          Companies with net-zero targets can use Keepwood to fund forest protection beyond their value chain and see each payout
+          tied to verified results, with an estimated carbon figure. It is a <b>contribution</b>, not an offset: Keepwood issues no
+          carbon credits and makes no carbon-neutral claims.
+        </p>
+      </div>
       <div className="row gap wrap">
         {presets.map((p) => <button key={p.id} className="primary" onClick={() => onPick(p.id)}>{p.name.split(" (")[0]} →</button>)}
       </div>
-      <p className="muted small">Testnet only, no real money. All three Fiber nodes are run by Keepwood for this demo.</p>
+      <p className="muted small">
+        Testnet only, no real money. All three Fiber nodes are run by Keepwood for this demo. Results are for reference only and
+        have not yet been validated against field data at the surveyed sites.
+      </p>
     </div>
   );
 }

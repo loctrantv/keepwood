@@ -7,6 +7,7 @@ import { VerifyResult, verifyAnchor } from "./verify";
 
 const EXPLORER = "https://testnet.explorer.nervos.org/transaction/";
 const fmtHa = (n?: number | null) => (n == null ? "–" : n.toLocaleString("en-US", { maximumFractionDigits: 1 }) + " ha");
+const fmtT = (n?: number | null) => (n == null ? "–" : n >= 10000 ? `${(n / 1000).toLocaleString("en-US", { maximumFractionDigits: 0 })}k` : n.toLocaleString("en-US"));
 const pct = (n?: number | null) => (n == null ? "–" : Math.round(n * 100) + "%");
 
 export function ResultBadge({ result, job }: { result?: string; job?: string }) {
@@ -205,7 +206,8 @@ export function Timeline({ periods, onOpen }: { periods: Period[]; onOpen: (id: 
         {h ? (
           <span><b className="txt">{h.period_start} → {h.period_end}</b> · {cellStatus(h).label} · loss {loss(h) ?? "–"} ha
             {h.analysis?.summary?.clean_share != null && ` · ${Math.round(h.analysis.summary.clean_share * 100)}% clean pixels`}
-            {h.analysis?.summary?.vh_change_db != null && ` · VH ${h.analysis.summary.vh_change_db} dB`}</span>
+            {h.analysis?.summary?.vh_change_db != null && ` · VH ${h.analysis.summary.vh_change_db} dB`}
+            {h.analysis?.summary?.emitted_tco2e ? ` · ≈${fmtT(h.analysis.summary.emitted_tco2e)} tCO2e emitted (est.)` : ""}</span>
         ) : (
           <span>Bars: forest loss vs same month last year (ha, max {max.toFixed(0)}). Hover or tap a month for details.</span>
         )}
@@ -368,6 +370,24 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
             <label className="check"><input type="checkbox" checked={layers.loss} onChange={(e) => layers.set("loss", e.target.checked)} /> <span className="swatch red" /> Loss pixels</label>
           </div>
         </>
+      )}
+
+      {b?.carbon_estimate && (
+        <div className="card carbon">
+          <div className="row between"><span className="strong">Climate value (estimate)</span><span className="badge muted">Not a carbon credit</span></div>
+          <div className="stats">
+            <div><span>Carbon kept in forest</span><b>{fmtT(b.carbon_estimate.stock_tco2e)} <small>tCO2e</small></b></div>
+            <div className={(b.carbon_estimate.emitted_tco2e ?? 0) > 0 ? "bad" : ""}>
+              <span>Emitted by forest loss</span>
+              <b>{b.carbon_estimate.emitted_tco2e == null ? "unknown" : fmtT(b.carbon_estimate.emitted_tco2e)} {b.carbon_estimate.emitted_tco2e != null && <small>tCO2e</small>}</b>
+            </div>
+          </div>
+          <p className="muted small">
+            {fmtHa(b.carbon_estimate.forest_ha)} × {b.carbon_estimate.tco2e_per_ha} tCO2e/ha ({b.carbon_estimate.method}: {b.carbon_estimate.agb_t_dm_per_ha} t biomass/ha,
+            root ratio {b.carbon_estimate.root_shoot_ratio}, carbon fraction {b.carbon_estimate.carbon_fraction}). Default factors, not measured on site;
+            other forest types differ. For companies with net-zero targets this is a contribution to forest protection, not an offset against their own emissions.
+          </p>
+        </div>
       )}
 
       {b && (

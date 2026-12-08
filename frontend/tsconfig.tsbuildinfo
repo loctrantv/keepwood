@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/mapview.tsx","./src/panels.tsx","./src/api.ts","./src/main.tsx","./src/verify.ts"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/mapview.tsx","./src/notice.tsx","./src/panels.tsx","./src/api.ts","./src/main.tsx","./src/verify.ts"],"version":"5.9.3"}

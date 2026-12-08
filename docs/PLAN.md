@@ -10,7 +10,7 @@ Cập nhật lần cuối: 2026-12-06. Yêu cầu của cuộc thi xem ở [HACK
 | D2 | **Go** (API + điều phối CKB/Fiber), **Python** (worker vệ tinh), **React** (frontend) | Bỏ Vue như trong bản nháp cũ |
 | D3 | Ưu tiên SDK chính thức của CKB | Go: `ckb-sdk-go/v2`. React: CCC (`@ckb-ccc/core`) |
 | D4 | Chạy trên **VPS riêng** | `fnn`, API và worker trên VPS. Frontend public |
-| D5 | Giảm phạm vi | Không PostGIS, không tạo carbon credit. Kết quả vệ tinh tính sẵn rồi phát lại theo kỳ |
+| D5 | Giảm phạm vi | Không PostGIS, không tạo carbon credit. Chỉ hiện carbon ước tính (IPCC Tier 1) và định vị net-zero là "đóng góp", không bù trừ (08/12). Kết quả vệ tinh tính sẵn rồi phát lại theo kỳ |
 | D6 | **3 nguồn ảnh vệ tinh:** Sentinel‑2 (chính), Landsat (baseline nhiều năm), Sentinel‑1 (radar dự phòng khi có mây) | Dùng chung một kho là Planetary Computer. Làm Sentinel‑1 sau khi luồng chính chạy xong (xem mục 4a) |
 | D7 | **SQLite** cho Go API | Chỉ 1 tiến trình ghi, dữ liệu nhỏ. Bật WAL, lưu file trên volume của VPS. Khi chạy nhiều instance thì chuyển sang Postgres |
 
@@ -137,4 +137,5 @@ keepwood/
 - Kết quả vệ tinh được **tính sẵn từ dữ liệu thật** cho 2 khu, phát lại theo kỳ nén thời gian.
 - Cả 3 node Fiber chạy trên VPS của Keepwood (custodial demo setup). Chỉ dùng CKB testnet, không có tiền thật.
 - Thanh toán bằng CKB, chưa dùng UDT stablecoin.
-- Ngưỡng radar Sentinel‑1 là ngưỡng đơn giản, chưa được chuyên gia hiệu chỉnh. Không ước tính carbon.
+- Ngưỡng radar Sentinel‑1 là ngưỡng đơn giản, chưa được chuyên gia hiệu chỉnh.
+- Carbon (tCO2e) là ước tính bằng hệ số mặc định IPCC Tier 1 (300 t sinh khối/ha, R 0,37, CF 0,47, khoảng 708 tCO2e/ha), không đo tại chỗ, không phải tín chỉ.

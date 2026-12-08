@@ -185,3 +185,16 @@ pre { background: var(--bg); padding: 8px; border-radius: 6px; overflow-x: auto;
 .tl-lbl { font-size: 10px; color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; }
 .tl-foot { min-height: 34px; line-height: 1.4; }
 .tl-foot .txt { color: var(--text); font-weight: 600; }
+
+/* first-visit notice */
+.about { font-size: 12.5px; padding: 6px 10px; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(4, 10, 7, .72); display: grid; place-items: center; z-index: 50; padding: 16px; }
+.modal { background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; max-width: 560px; width: 100%; max-height: 90vh; overflow-y: auto;
+  padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.modal p { margin: 0; line-height: 1.55; }
+.modal button.primary { align-self: flex-end; padding: 9px 18px; }
+.disclaimer { border: 1px solid #5a4a1f; background: rgba(251, 179, 21, .08); border-radius: 10px; padding: 12px 14px; }
+.disclaimer ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; line-height: 1.5; font-size: 13px; }
+.carbon .stats > div { background: var(--bg2); }
+.netzero p { margin: 4px 0 0; line-height: 1.5; }
+.netzero b { color: var(--text); }

@@ -49,6 +49,31 @@ PIXEL_M = 10.0
 
 warnings.filterwarnings("ignore", message="All-NaN slice")
 
+# Illustrative carbon estimate (IPCC Tier 1 defaults). NOT a carbon credit and not a measured stock.
+# IPCC 2006 Guidelines, Vol. 4 (AFOLU): Table 4.7 above-ground biomass, tropical rain forest, South America
+# (300 t d.m./ha); Table 4.4 root-to-shoot ratio, tropical rain forest (0.37); Table 4.3 carbon fraction (0.47).
+CARBON = {
+    "method": "IPCC 2006 Tier 1 defaults, tropical rain forest (South America)",
+    "agb_t_dm_per_ha": 300.0,
+    "root_shoot_ratio": 0.37,
+    "carbon_fraction": 0.47,
+}
+CO2_PER_C = 44.0 / 12.0
+TCO2E_PER_HA = round(CARBON["agb_t_dm_per_ha"] * (1 + CARBON["root_shoot_ratio"]) * CARBON["carbon_fraction"] * CO2_PER_C, 1)
+
+
+def carbon_estimate(forest_ha: float | None, loss_ha: float | None) -> dict:
+    return {
+        **CARBON,
+        "tco2e_per_ha": TCO2E_PER_HA,
+        "forest_ha": forest_ha,
+        "stock_tco2e": round(forest_ha * TCO2E_PER_HA) if forest_ha is not None else None,
+        "loss_ha": loss_ha,
+        "emitted_tco2e": round(loss_ha * TCO2E_PER_HA) if loss_ha is not None else None,
+        "note": "Illustrative estimate from default factors, not measured and not a carbon credit or offset.",
+    }
+
+
 S2_CLEAN_SCL = (4, 5, 6, 7, 11)          # vegetation, bare, water, unclassified, snow
 LANDSAT_BAD_BITS = (1, 3, 4, 5)          # dilated cloud, cloud, shadow, snow
 
@@ -268,6 +293,12 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
                 "forest_ha": round(float((ok & (hist >= FOREST_NDVI)).sum() * grid.pixel_ha), 2),
             }
 
+    # Carbon kept = baseline forest still forest now (or baseline forest when optical is too cloudy);
+    # emitted = Sentinel-2 loss. Unknown when Sentinel-2 could not measure loss this period.
+    s2_ok = clean_share >= MIN_CLEAN
+    kept_ha = round(max(s2["baseline_forest_ha"] - s2["loss_ha"], 0.0), 2) if s2_ok else s2["baseline_forest_ha"] or None
+    carbon = carbon_estimate(kept_ha, s2["loss_ha"] if s2_ok else None)
+
     bundle = {
         "schema": "keepwood.evidence/1",
         "algo_version": ALGO_VERSION,
@@ -281,6 +312,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
                        "loss_ha_min": LOSS_HA_MIN, "loss_share_min": LOSS_SHARE_MIN,
                        "vh_drop_db": VH_DROP_DB, "pixel_m": PIXEL_M},
         "sources": sources,
+        "carbon_estimate": carbon,
         "status": status,
         "reason": reason,
     }
