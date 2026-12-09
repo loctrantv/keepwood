@@ -108,8 +108,9 @@ export interface Period {
   parcel_id: string;
   period_start: string;
   period_end: string;
-  amount_shannon: number;
-  amount_ckb: number;
+  asset: string;        // "CKB" or "RUSD"
+  amount_base: number;  // base units (8 decimals for both)
+  amount: number;       // display units of asset
   state: PeriodState;
   payment_hash: string;
   invoice: string;
@@ -122,11 +123,13 @@ export interface Period {
   analysis?: Analysis;
 }
 
-export interface Channel { channel_id: string; peer: string; state: string; local_ckb: number; remote_ckb: number }
+export interface Channel { channel_id: string; peer: string; state: string; asset: string; local: number; remote: number }
+export interface AssetInfo { symbol: string; decimals: number; max_per_period: number; route_ready: boolean }
 export interface NodeStatus { name: string; pubkey?: string; online: boolean; channels: Channel[]; error?: string }
 export interface Status {
   network: string;
   fiber: NodeStatus[];
+  assets?: AssetInfo[];
   anchor?: { address: string; balance_ckb?: number };
   worker_ok: boolean;
   explorer_tx: string;
@@ -163,8 +166,8 @@ export const api = {
   anchor: (id: string) => req<Analysis>(`/api/analyses/${id}/anchor`, { method: "POST" }),
   periods: (parcelId: string) => req<Period[]>(`/api/parcels/${parcelId}/periods`),
   period: (id: string) => req<Period>(`/api/periods/${id}`),
-  runPeriod: (parcelId: string, start: string, end: string, amount_ckb: number) =>
-    req<Period>(`/api/parcels/${parcelId}/periods`, { method: "POST", body: JSON.stringify({ start, end, amount_ckb }) }),
+  runPeriod: (parcelId: string, start: string, end: string, asset: string, amount: number) =>
+    req<Period>(`/api/parcels/${parcelId}/periods`, { method: "POST", body: JSON.stringify({ start, end, asset, amount }) }),
   bundleBytes: async (id: string) => {
     const r = await fetch(`${API_URL}/api/analyses/${id}/bundle`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);

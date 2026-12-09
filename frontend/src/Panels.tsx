@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  API_URL, Analysis, Parcel, Period, PeriodState, RESULT_LABEL, STATE_LABEL, Status, api, isBusyAnalysis, isBusyPeriod,
+  API_URL, Analysis, AssetInfo, Parcel, Period, PeriodState, RESULT_LABEL, STATE_LABEL, Status, api, isBusyAnalysis, isBusyPeriod,
   short, stacItemUrl,
 } from "./api";
 import { VerifyResult, verifyAnchor } from "./verify";
@@ -27,10 +27,21 @@ function Tx({ hash }: { hash: string }) {
   return <a href={EXPLORER + hash} target="_blank" rel="noreferrer" className="mono">{short(hash)}</a>;
 }
 
+// ---------------------------------------------------------------- amounts
+
+const assetLabel = (sym: string) => (sym === "RUSD" ? "RUSD (stablecoin)" : "CKB");
+const fmtAmt = (p: Period) => `${+p.amount.toFixed(4)} ${p.asset}`;
+function sumByAsset(ps: Period[]): string {
+  const t: Record<string, number> = {};
+  for (const p of ps) t[p.asset] = (t[p.asset] ?? 0) + p.amount;
+  return Object.entries(t).map(([a, v]) => `${+v.toFixed(2)} ${a}`).join(" + ");
+}
+
 // ---------------------------------------------------------------- parcel panel
 
 export function ParcelPanel(props: {
   parcel: Parcel;
+  assets?: AssetInfo[];
   onOpenAnalysis: (id: string) => void;
   onOpenPeriod: (id: string) => void;
   onResult: (parcelId: string, result: string) => void;
@@ -45,7 +56,11 @@ export function ParcelPanel(props: {
   const isPreset = parcel.kind === "preset";
   const [start, setStart] = useState("2026-08-15");
   const [end, setEnd] = useState("2026-09-30");
-  const [amount, setAmount] = useState(5);
+  const [amount, setAmount] = useState(2);
+  const payable = (props.assets ?? []).filter((a) => a.route_ready);
+  const [asset, setAsset] = useState("");
+  const cur = payable.find((a) => a.symbol === asset) ?? payable.find((a) => a.symbol === "RUSD") ?? payable[0];
+  const maxAmt = cur?.max_per_period ?? 50;
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -75,7 +90,7 @@ export function ParcelPanel(props: {
     setErr("");
     try {
       if (kind === "period") {
-        const p = await api.runPeriod(parcel.id, start, end, amount);
+        const p = await api.runPeriod(parcel.id, start, end, cur?.symbol ?? "CKB", amount);
         props.onOpenPeriod(p.id);
       } else {
         await api.runAnalysis(parcel.id, start, end, false);
@@ -103,14 +118,19 @@ export function ParcelPanel(props: {
           <label>To<input type="date" value={end} min="2018-01-01" onChange={(e) => setEnd(e.target.value)} /></label>
         </div>
         <div className="row gap end">
-          <label className="grow">Payout (testnet CKB)
-            <input type="number" min={0.1} max={50} step={0.1} value={amount} onChange={(e) => setAmount(+e.target.value)} />
+          <label className="grow">Payout
+            <input type="number" min={0.01} max={maxAmt} step={0.01} value={amount} onChange={(e) => setAmount(+e.target.value)} />
+          </label>
+          <label>Asset
+            <select value={cur?.symbol ?? "CKB"} onChange={(e) => setAsset(e.target.value)}>
+              {(payable.length ? payable : [{ symbol: "CKB" }]).map((a) => <option key={a.symbol} value={a.symbol}>{assetLabel(a.symbol)}</option>)}
+            </select>
           </label>
           <button className="primary" disabled={busy} onClick={() => run("period")}>Run payout period</button>
         </div>
         <button className="ghost full" disabled={busy} onClick={() => run("analysis")}>Analyze only (no payment)</button>
         <p className="hint">
-          A payout period locks the funder's CKB in a Fiber hold invoice, analyzes the satellite data, anchors the evidence hash
+          A payout period locks the funder's {cur?.symbol === "RUSD" ? "RUSD stablecoin" : "CKB"} in a Fiber hold invoice, analyzes the satellite data, anchors the evidence hash
           on CKB, then pays the steward or refunds the funder.
         </p>
         {err && <div className="error">{err}</div>}
@@ -130,7 +150,7 @@ export function ParcelPanel(props: {
             <li key={p.id} onClick={() => props.onOpenPeriod(p.id)}>
               <div>
                 <div className="strong">{p.period_start} → {p.period_end}</div>
-                <div className="muted small">{p.amount_ckb} CKB · {p.analysis?.result ? RESULT_LABEL[p.analysis.result] : "…"}</div>
+                <div className="muted small">{fmtAmt(p)} · {p.analysis?.result ? RESULT_LABEL[p.analysis.result] : "…"}</div>
               </div>
               <StateBadge state={p.state} />
             </li>
@@ -176,13 +196,12 @@ export function Timeline({ periods, onOpen }: { periods: Period[]; onOpen: (id: 
   const loss = (p: Period) => p.analysis?.summary?.loss_ha ?? null;
   const max = Math.max(1, ...rows.map((p) => loss(p) ?? 0));
   const h = rows.find((p) => p.id === hover);
-  const paid = rows.filter((p) => p.state === "settled").reduce((s, p) => s + p.amount_ckb, 0);
-  const refunded = rows.filter((p) => p.state === "refunded").reduce((s, p) => s + p.amount_ckb, 0);
+  const totals = (state: string) => sumByAsset(rows.filter((p) => p.state === state));
   return (
     <div className="card timeline">
       <div className="row between">
         <span className="strong">Payout history</span>
-        <span className="muted small">{paid.toFixed(1)} CKB paid · {refunded.toFixed(1)} CKB refunded</span>
+        <span className="muted small">{totals("settled") || "0"} paid · {totals("refunded") || "0"} refunded</span>
       </div>
       <div className="tl-grid" style={{ gridTemplateColumns: `repeat(${rows.length}, 1fr)` }} onMouseLeave={() => setHover(null)}>
         {rows.map((p) => {
@@ -253,7 +272,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
   return (
     <div className="panel-body">
       <div className="parcel-head">
-        <div className="eyebrow">Payout period · {p.amount_ckb} CKB</div>
+        <div className="eyebrow">Payout period · {fmtAmt(p)}</div>
         <h2>{p.period_start} → {p.period_end}</h2>
         <StateBadge state={p.state} />
       </div>
@@ -295,7 +314,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
       <div className="card">
         <div className="strong">Payment</div>
         <dl className="kv small">
-          <dt>Route</dt><dd>funder → hub → steward (Fiber, CKB testnet)</dd>
+          <dt>Route</dt><dd>funder → hub → steward (Fiber, CKB testnet, {p.asset === "RUSD" ? "RUSD stablecoin channels" : "CKB channels"})</dd>
           <dt>Payment hash</dt><dd className="mono">{short(p.payment_hash, 10)}</dd>
           <dt>Preimage</dt><dd className="mono">{p.preimage ? short(p.preimage, 10) : "kept secret by Keepwood until release"}</dd>
           {p.preimage && <><dt>Check</dt><dd className="small">sha256(preimage) = payment hash</dd></>}
@@ -507,7 +526,8 @@ function VerifyBox({ analysis }: { analysis: Analysis }) {
 export function NetworkPanel({ status }: { status: Status | null }) {
   if (!status) return <div className="panel-body muted">Loading network…</div>;
   const byName = Object.fromEntries(status.fiber.map((n) => [n.name, n]));
-  const ch = (a: string, b: string) => byName[a]?.channels.find((c) => c.peer === byName[b]?.pubkey);
+  const symbols = (status.assets ?? [{ symbol: "CKB" }]).map((a) => a.symbol);
+  const chs = (a: string, b: string) => byName[a]?.channels.filter((c) => c.peer === byName[b]?.pubkey) ?? [];
   const legs: [string, string][] = [["funder", "hub"], ["hub", "steward"]];
   return (
     <div className="panel-body">
@@ -524,10 +544,12 @@ export function NetworkPanel({ status }: { status: Status | null }) {
               <span className="mono small">{short(byName[n]?.pubkey ?? "", 4)}</span>
             </div>
             {i < 2 && (() => {
-              const c = ch(legs[i][0], legs[i][1]);
+              const cs = chs(legs[i][0], legs[i][1]);
               return (
                 <div className="route-leg small">
-                  {c ? <><span>{c.local_ckb.toFixed(2)} ⇄ {c.remote_ckb.toFixed(2)} CKB</span><span className="muted">{c.state}</span></> : <span className="muted">no channel</span>}
+                  {cs.length ? symbols.map((sym) => cs.filter((c) => c.asset === sym).map((c) => (
+                    <span key={c.channel_id}>{c.local.toFixed(2)} ⇄ {c.remote.toFixed(2)} {c.asset}{c.state !== "ChannelReady" && <span className="muted"> · {c.state}</span>}</span>
+                  ))) : <span className="muted">no channel</span>}
                 </div>
               );
             })()}

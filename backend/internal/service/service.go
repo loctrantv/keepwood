@@ -30,12 +30,13 @@ type Service struct {
 	Funder  *fiber.Client
 	Hub     *fiber.Client
 	Steward *fiber.Client
+	Assets  fiber.Assets // what periods can pay in (CKB, RUSD)
 	jobs    chan func(context.Context)
 }
 
 func New(st *store.Store, w *worker.Client, a *ckb.Anchorer, funder, hub, steward *fiber.Client) *Service {
 	return &Service{Store: st, Worker: w, Anchor: a, Funder: funder, Hub: hub, Steward: steward,
-		jobs: make(chan func(context.Context), 64)}
+		Assets: fiber.DefaultAssets(), jobs: make(chan func(context.Context), 64)}
 }
 
 // Run processes jobs one at a time: the worker is CPU/network heavy and anchors must be sequential.
@@ -135,14 +136,15 @@ func (s *Service) QueueAnchor(a *store.Analysis) error {
 
 // ---------- payment periods
 
-func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end string, amountShannon int64) (*store.Period, error) {
+// QueuePeriod opens a payout period of amount base units of asset (see fiber.Assets).
+func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end string, asset fiber.Asset, amount uint64) (*store.Period, error) {
 	pre := make([]byte, 32)
 	if _, err := rand.Read(pre); err != nil {
 		return nil, err
 	}
 	h := sha256.Sum256(pre)
 	per := &store.Period{
-		ID: store.NewID("pd"), ParcelID: p.ID, PeriodStart: start, PeriodEnd: end, AmountShannon: amountShannon,
+		ID: store.NewID("pd"), ParcelID: p.ID, PeriodStart: start, PeriodEnd: end, Asset: asset.Symbol, Amount: int64(amount),
 		State: "created", Preimage: "0x" + hex.EncodeToString(pre), PaymentHash: "0x" + hex.EncodeToString(h[:]),
 	}
 	if err := s.Store.CreatePeriod(ctx, per); err != nil {
@@ -170,17 +172,22 @@ func (s *Service) set(ctx context.Context, per *store.Period, state, kind, detai
 }
 
 func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Period) {
-	ckbAmt := float64(per.AmountShannon) / fiber.Shannon
+	asset, ok := s.Assets[per.Asset]
+	if !ok {
+		s.fail(ctx, per, fmt.Errorf("unknown asset %q", per.Asset))
+		return
+	}
+	amt := asset.Format(uint64(per.Amount))
 
 	// 1. Steward creates a hold invoice locked to Keepwood's payment hash.
-	inv, err := s.Steward.NewHoldInvoice(ctx, uint64(per.AmountShannon), per.PaymentHash,
+	inv, err := s.Steward.NewHoldInvoice(ctx, asset, uint64(per.Amount), per.PaymentHash,
 		fmt.Sprintf("Keepwood %s %s..%s", p.ID, per.PeriodStart, per.PeriodEnd), 3600)
 	if err != nil {
 		s.fail(ctx, per, err)
 		return
 	}
 	per.Invoice = inv
-	s.set(ctx, per, "invoice_created", "hold_invoice", fmt.Sprintf("steward issued hold invoice for %.4g CKB", ckbAmt))
+	s.set(ctx, per, "invoice_created", "hold_invoice", "steward issued hold invoice for "+amt)
 
 	// 2. Funder pays through the hub; the steward node receives the TLC but cannot claim it yet.
 	if _, err := s.Funder.SendPayment(ctx, inv); err != nil {
@@ -193,7 +200,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		s.fail(ctx, per, fmt.Errorf("payment not held: %v (funder payment %s %s)", err, st, fe))
 		return
 	}
-	s.set(ctx, per, "funds_held", "funds_held", fmt.Sprintf("%.4g CKB locked in route funder -> hub -> steward", ckbAmt))
+	s.set(ctx, per, "funds_held", "funds_held", amt+" locked in route funder -> hub -> steward")
 
 	// 3. Satellite analysis -> Evidence Bundle.
 	a := &store.Analysis{ID: store.NewID("an"), ParcelID: p.ID, PeriodStart: per.PeriodStart, PeriodEnd: per.PeriodEnd}
@@ -223,7 +230,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 			return
 		}
 		_ = s.waitInvoice(ctx, per.PaymentHash, "Paid", 60*time.Second)
-		s.set(ctx, per, "settled", "settled", fmt.Sprintf("preimage released, steward received %.4g CKB", ckbAmt))
+		s.set(ctx, per, "settled", "settled", "preimage released, steward received "+amt)
 		return
 	}
 	s.refund(ctx, per, a.Result+": "+a.Reason)

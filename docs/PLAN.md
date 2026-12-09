@@ -136,6 +136,6 @@ keepwood/
 
 - Kết quả vệ tinh được **tính sẵn từ dữ liệu thật** cho 2 khu, phát lại theo kỳ nén thời gian.
 - Cả 3 node Fiber chạy trên VPS của Keepwood (custodial demo setup). Chỉ dùng CKB testnet, không có tiền thật.
-- Thanh toán bằng CKB, chưa dùng UDT stablecoin.
+- Mỗi kỳ trả bằng CKB hoặc stablecoin RUSD (testnet), qua kênh Fiber cùng loại tài sản.
 - Ngưỡng radar Sentinel‑1 là ngưỡng đơn giản, chưa được chuyên gia hiệu chỉnh.
 - Carbon (tCO2e) là ước tính bằng hệ số mặc định IPCC Tier 1 (300 t sinh khối/ha, R 0,37, CF 0,47, khoảng 708 tCO2e/ha), không đo tại chỗ, không phải tín chỉ.

@@ -156,6 +156,7 @@ export default function App() {
             key={selected.id}
             parcel={selected}
             onResult={onResult}
+            assets={status?.assets}
             onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: selected.id })}
             onOpenPeriod={(id) => go({ kind: "period", id, parcelId: selected.id })}
           />

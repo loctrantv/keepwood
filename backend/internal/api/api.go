@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -24,7 +25,6 @@ import (
 const (
 	maxUserParcels = 300
 	maxParcelHa    = 12000 // 120 km2, same limit as the worker
-	maxPeriodCKB   = 50
 )
 
 type API struct {
@@ -170,6 +170,7 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 		Error    string           `json:"error,omitempty"`
 	}
 	nodes := []node{}
+	ready := map[string]bool{} // "<node>/<asset>" has a ready channel
 	for _, c := range []*fiber.Client{a.svc.Funder, a.svc.Hub, a.svc.Steward} {
 		n := node{Name: c.Name, Channels: []map[string]any{}}
 		if info, err := c.NodeInfo(ctx); err != nil {
@@ -178,17 +179,37 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 			n.Online, n.Pubkey = true, info.Pubkey
 			if chs, err := c.ListChannels(ctx); err == nil {
 				for _, ch := range chs {
-					n.Channels = append(n.Channels, map[string]any{
-						"channel_id": ch.ChannelID, "peer": ch.Pubkey, "state": ch.State.StateName,
-						"local_ckb":  float64(fiber.ParseHex(ch.LocalBalance)) / fiber.Shannon,
-						"remote_ckb": float64(fiber.ParseHex(ch.RemoteBalance)) / fiber.Shannon,
-					})
+					as, ok := a.svc.Assets.ForScript(ch.UDT)
+					if !ok {
+						continue // a UDT Keepwood does not use
+					}
+					local, remote := as.FromBase(fiber.ParseHex(ch.LocalBalance)), as.FromBase(fiber.ParseHex(ch.RemoteBalance))
+					m := map[string]any{"channel_id": ch.ChannelID, "peer": ch.Pubkey, "state": ch.State.StateName,
+						"asset": as.Symbol, "local": local, "remote": remote}
+					if as.UDT == nil { // kept for older clients
+						m["local_ckb"], m["remote_ckb"] = local, remote
+					}
+					n.Channels = append(n.Channels, m)
+					if ch.State.StateName == "ChannelReady" {
+						ready[c.Name+"/"+as.Symbol] = true
+					}
 				}
 			}
 		}
 		nodes = append(nodes, n)
 	}
-	out := map[string]any{"network": "ckb-testnet", "fiber": nodes, "explorer_tx": a.cfg.ExplorerTx}
+	// An asset can pay out when funder, hub and steward all have a ready channel in it (funder -> hub -> steward).
+	assets := []map[string]any{}
+	for _, sym := range []string{"CKB", "RUSD"} {
+		as, ok := a.svc.Assets[sym]
+		if !ok {
+			continue
+		}
+		route := ready["funder/"+sym] && ready["hub/"+sym] && ready["steward/"+sym]
+		assets = append(assets, map[string]any{"symbol": sym, "decimals": as.Decimals, "max_per_period": as.MaxPer,
+			"udt_type_script": as.UDT, "route_ready": route})
+	}
+	out := map[string]any{"network": "ckb-testnet", "fiber": nodes, "assets": assets, "explorer_tx": a.cfg.ExplorerTx}
 	if a.svc.Anchor != nil {
 		an := map[string]any{"address": a.svc.Anchor.Address}
 		if bal, err := a.svc.Anchor.Balance(ctx); err == nil {
@@ -446,14 +467,21 @@ func (a *API) verifyAnalysis(w http.ResponseWriter, r *http.Request) {
 
 type periodOut struct {
 	*store.Period
-	AmountCKB float64        `json:"amount_ckb"`
+	Amount    float64        `json:"amount"`               // display units of Asset
+	AmountCKB float64        `json:"amount_ckb,omitempty"` // CKB periods only, kept for older clients
 	Preimage  string         `json:"preimage,omitempty"`
 	Events    []*store.Event `json:"events,omitempty"`
 	Analysis  *analysisOut   `json:"analysis,omitempty"`
 }
 
 func (a *API) periodView(ctx context.Context, p *store.Period, full bool) periodOut {
-	o := periodOut{Period: p, AmountCKB: float64(p.AmountShannon) / fiber.Shannon, Preimage: service.RevealPreimage(p)}
+	o := periodOut{Period: p, Preimage: service.RevealPreimage(p)}
+	if as, ok := a.svc.Assets[p.Asset]; ok {
+		o.Amount = as.FromBase(uint64(p.Amount))
+		if as.UDT == nil {
+			o.AmountCKB = o.Amount
+		}
+	}
 	if full {
 		o.Events, _ = a.st.ListEvents(ctx, p.ID)
 	}
@@ -497,7 +525,9 @@ func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Start     string  `json:"start"`
 		End       string  `json:"end"`
-		AmountCKB float64 `json:"amount_ckb"`
+		Asset     string  `json:"asset"`      // CKB (default) or RUSD
+		Amount    float64 `json:"amount"`     // in display units of asset
+		AmountCKB float64 `json:"amount_ckb"` // older clients
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
 		writeErr(w, 400, "invalid JSON")
@@ -508,11 +538,22 @@ func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if in.AmountCKB <= 0 || in.AmountCKB > maxPeriodCKB {
-		writeErr(w, 400, "amount_ckb must be > 0 and <= 50 (testnet demo)")
+	if in.Asset == "" {
+		in.Asset = "CKB"
+	}
+	as, ok := a.svc.Assets[strings.ToUpper(in.Asset)]
+	if !ok {
+		writeErr(w, 400, "asset must be CKB or RUSD")
 		return
 	}
-	per, err := a.svc.QueuePeriod(r.Context(), p, start, end, int64(in.AmountCKB*fiber.Shannon))
+	if in.Amount == 0 && as.UDT == nil {
+		in.Amount = in.AmountCKB
+	}
+	if in.Amount <= 0 || in.Amount > as.MaxPer || as.ToBase(in.Amount) == 0 {
+		writeErr(w, 400, fmt.Sprintf("amount must be > 0 and <= %g %s (testnet demo)", as.MaxPer, as.Symbol))
+		return
+	}
+	per, err := a.svc.QueuePeriod(r.Context(), p, start, end, as, as.ToBase(in.Amount))
 	if err != nil {
 		writeErr(w, 503, err.Error())
 		return

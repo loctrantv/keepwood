@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS analyses (
 CREATE INDEX IF NOT EXISTS analyses_parcel ON analyses(parcel_id, period_start);
 CREATE TABLE IF NOT EXISTS periods (
   id TEXT PRIMARY KEY, parcel_id TEXT NOT NULL REFERENCES parcels(id),
-  period_start TEXT NOT NULL, period_end TEXT NOT NULL, amount_shannon INTEGER NOT NULL,
+  period_start TEXT NOT NULL, period_end TEXT NOT NULL, amount_shannon INTEGER NOT NULL, asset TEXT NOT NULL DEFAULT 'CKB',
   state TEXT NOT NULL, payment_hash TEXT NOT NULL DEFAULT '', preimage TEXT NOT NULL DEFAULT '',
   invoice TEXT NOT NULL DEFAULT '', analysis_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -57,7 +57,23 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate adds columns introduced after the first schema, so an existing database keeps working.
+func migrate(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('periods') WHERE name='asset'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		_, err := db.Exec(`ALTER TABLE periods ADD COLUMN asset TEXT NOT NULL DEFAULT 'CKB'`)
+		return err
+	}
+	return nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -216,26 +232,27 @@ func (s *Store) FailStale(ctx context.Context) error {
 // ---- periods
 
 type Period struct {
-	ID            string `json:"id"`
-	ParcelID      string `json:"parcel_id"`
-	PeriodStart   string `json:"period_start"`
-	PeriodEnd     string `json:"period_end"`
-	AmountShannon int64  `json:"amount_shannon"`
-	State         string `json:"state"`
-	PaymentHash   string `json:"payment_hash"`
-	Preimage      string `json:"-"`
-	Invoice       string `json:"invoice"`
-	AnalysisID    string `json:"analysis_id"`
-	Error         string `json:"error,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID          string `json:"id"`
+	ParcelID    string `json:"parcel_id"`
+	PeriodStart string `json:"period_start"`
+	PeriodEnd   string `json:"period_end"`
+	Asset       string `json:"asset"`       // CKB or a UDT symbol such as RUSD
+	Amount      int64  `json:"amount_base"` // in the asset's base units (column amount_shannon predates UDT support)
+	State       string `json:"state"`
+	PaymentHash string `json:"payment_hash"`
+	Preimage    string `json:"-"`
+	Invoice     string `json:"invoice"`
+	AnalysisID  string `json:"analysis_id"`
+	Error       string `json:"error,omitempty"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
-const periodCols = `id,parcel_id,period_start,period_end,amount_shannon,state,payment_hash,preimage,invoice,analysis_id,error,created_at,updated_at`
+const periodCols = `id,parcel_id,period_start,period_end,asset,amount_shannon,state,payment_hash,preimage,invoice,analysis_id,error,created_at,updated_at`
 
 func scanPeriod(r interface{ Scan(...any) error }) (*Period, error) {
 	var p Period
-	err := r.Scan(&p.ID, &p.ParcelID, &p.PeriodStart, &p.PeriodEnd, &p.AmountShannon, &p.State, &p.PaymentHash,
+	err := r.Scan(&p.ID, &p.ParcelID, &p.PeriodStart, &p.PeriodEnd, &p.Asset, &p.Amount, &p.State, &p.PaymentHash,
 		&p.Preimage, &p.Invoice, &p.AnalysisID, &p.Error, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -245,8 +262,8 @@ func scanPeriod(r interface{ Scan(...any) error }) (*Period, error) {
 
 func (s *Store) CreatePeriod(ctx context.Context, p *Period) error {
 	p.CreatedAt, p.UpdatedAt = now(), now()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO periods(`+periodCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.ParcelID, p.PeriodStart, p.PeriodEnd, p.AmountShannon, p.State, p.PaymentHash, p.Preimage,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO periods(`+periodCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ParcelID, p.PeriodStart, p.PeriodEnd, p.Asset, p.Amount, p.State, p.PaymentHash, p.Preimage,
 		p.Invoice, p.AnalysisID, p.Error, p.CreatedAt, p.UpdatedAt)
 	return err
 }
