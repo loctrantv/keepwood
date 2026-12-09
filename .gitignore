@@ -3,10 +3,10 @@
 .env.*
 !.env.example
 !.env.*.example
-# fnn node data and wallet keys (fiber/<node>/ckb/key)
-fiber/
+# fnn node data and wallet keys (fiber/<node>/ckb/key); anchored so backend/internal/fiber and scripts/fiber stay tracked
+/fiber/
 # SQLite DB and anchor.key
-data/
+/data/
 *.key
 *.pem
 *.log
@@ -17,6 +17,8 @@ bin/
 backend/bin/
 node_modules/
 dist/
+.wrangler/
+*.tsbuildinfo
 .venv/
 __pycache__/
 *.pyc
@@ -32,6 +34,6 @@ Thumbs.db
 
 # --- personal drafts (not for judges); remove a line to publish it ---
 project.md
-readme.md
+readme.draft.md
 submission.txt
 submission.vi.txt

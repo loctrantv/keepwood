@@ -1,0 +1,69 @@
+package fiber
+
+import (
+	"fmt"
+	"math"
+	"strings"
+)
+
+// Script is a CKB script as Fiber's RPC encodes it.
+type Script struct {
+	CodeHash string `json:"code_hash"`
+	HashType string `json:"hash_type"`
+	Args     string `json:"args"`
+}
+
+func (s *Script) Equal(o *Script) bool {
+	if s == nil || o == nil {
+		return s == o
+	}
+	return strings.EqualFold(s.CodeHash, o.CodeHash) && s.HashType == o.HashType && strings.EqualFold(s.Args, o.Args)
+}
+
+// Asset is what a payout period pays in: native CKB, or a UDT such as the RUSD stablecoin.
+// Fiber works in base units and does not apply decimals; Keepwood converts at the edges.
+type Asset struct {
+	Symbol   string  `json:"symbol"`
+	Decimals int     `json:"decimals"`
+	UDT      *Script `json:"udt_type_script,omitempty"` // nil for CKB
+	MaxPer   float64 `json:"max_per_period"`            // demo cap per period, in display units
+}
+
+func (a Asset) unit() float64 { return math.Pow10(a.Decimals) }
+
+// ToBase converts a display amount (e.g. 1.5 RUSD) to base units, rounding to the nearest unit.
+func (a Asset) ToBase(v float64) uint64 { return uint64(math.Round(v * a.unit())) }
+
+// FromBase converts base units to a display amount.
+func (a Asset) FromBase(v uint64) float64 { return float64(v) / a.unit() }
+
+// Format renders base units as "1.5 RUSD".
+func (a Asset) Format(v uint64) string { return fmt.Sprintf("%.6g %s", a.FromBase(v), a.Symbol) }
+
+// RUSDTestnet is the Stable++ RUSD stablecoin on CKB testnet, as whitelisted in fnn's testnet config.
+// Its amounts use 8 decimals (a 20 RUSD faucet claim is 2,000,000,000 base units).
+var RUSDTestnet = &Script{
+	CodeHash: "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a",
+	HashType: "type",
+	Args:     "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b",
+}
+
+// Assets lists what periods can pay in, keyed by symbol.
+type Assets map[string]Asset
+
+func DefaultAssets() Assets {
+	return Assets{
+		"CKB":  {Symbol: "CKB", Decimals: 8, MaxPer: 50},
+		"RUSD": {Symbol: "RUSD", Decimals: 8, UDT: RUSDTestnet, MaxPer: 5},
+	}
+}
+
+// ForScript finds the asset a channel is funded in (nil script = CKB).
+func (as Assets) ForScript(s *Script) (Asset, bool) {
+	for _, a := range as {
+		if a.UDT.Equal(s) {
+			return a, true
+		}
+	}
+	return Asset{}, false
+}
