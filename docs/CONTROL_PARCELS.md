@@ -16,6 +16,31 @@ Cách vẽ ranh giới (`worker/tools/forest_outline.py`):
 
 Đây là ranh giới gần đúng, nên chỉnh lại theo bản đồ chính thức. Cắt theo rừng thật quan trọng với vùng ven biển: bãi bồi và ao nuôi làm tín hiệu radar thay đổi theo mực nước. Với ranh giới vườn quốc gia nguyên bản, Xuân Thủy tháng 6/2026 bị radar báo nhầm 70 ha mất rừng. Với ranh giới đã cắt, kỳ này có 94% pixel quang học sạch và được xác nhận còn rừng.
 
+### Kết quả 2026 (keepwood-v5, 09/12/2026)
+
+✓ trả tiền, ✗ hoàn tiền (cần xem lại). R = quyết định bằng radar Sentinel‑1. Số trong ngoặc = diện tích thay đổi (ha).
+
+| Khu | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 (1–8) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Cần Giờ | ✓ | ✓R | ✓ | ✓ | ✓ | ✓ | ✓R | ✓R | ✗R (73) | ✗ (46) | ✓ | ✗ (29) |
+| Xuân Thủy | ✓ | ✓ | ✓R | ✓R | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ (10) | ✓R |
+| Altamira | ✓ | ✓R | ✓R | ✓R | ✓ | ✗ (20) | ✗ (55) | ✗ (146) | ✗ (511) | ✗ (534) | ✗R (215) | ✓R |
+
+Nhận xét:
+- Altamira đúng như kỳ vọng. Từ tháng 6, diện tích mất tăng dần, khớp với cảnh báo DETER ngày 05/08. Tháng 12 không còn mảng mới, vì rừng đã bị chặt từ trước so với baseline.
+- Cần Giờ bị gắn cờ 4/12 kỳ, đều vào mùa mưa và mùa triều cường (tháng 9–12):
+  - Tháng 9: kỳ gốc không có ảnh quang học, nên radar so cả khu.
+  - Tháng 10: cả hai kỳ chỉ có cảnh sạch 20–69%; có 48 mảng nhỏ, giống viền mây sót.
+  - Tháng 12: mảng lớn nhất 5,04 ha, sát ngưỡng.
+
+  Nhiều khả năng đây là báo nhầm, do ngập triều làm NDVI và VH của rừng ngập mặn giảm. Chưa kiểm tra bằng ảnh độ phân giải cao.
+- Xuân Thủy tháng 11: ảnh sạch 98%, có một mảng 7,2 ha. Có thể là thay đổi thật ở rìa rừng; cần xem ảnh.
+
+Hướng cải thiện cho rừng ngập mặn (chưa làm):
+- Chỉ chọn cảnh lúc triều thấp.
+- Dùng chỉ số ít nhạy với nước, ví dụ MVI hoặc NDVI kết hợp SWIR.
+- Chỉ gắn cờ khi cùng một mảng xuất hiện ở 2 kỳ liên tiếp.
+
 Khu `tapajos-intact` (ô vuông trong FLONA Tapajós) dùng để hiệu chỉnh v1–v5 và đã được thay bằng hai khu rừng ngập mặn. Mẫu vẫn còn ở `worker/samples/intact_tapajos.geojson`.
 
 Kết quả chỉ để tham khảo, chưa được xác thực bằng dữ liệu thực địa tại khu vực khảo sát.
