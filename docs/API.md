@@ -7,7 +7,7 @@ Base: `http://<server>:8790`. CORS theo `KW_CORS_ORIGINS`. Các lệnh POST gi�
 | GET | `/health` | Kiểm tra sống |
 | GET | `/api/status` | 3 node Fiber, kênh và số dư, ví anchor, worker |
 | GET | `/api/parcels` | Danh sách khu (preset trước, kèm `geometry`) |
-| POST | `/api/parcels` | `{name, geometry}` GeoJSON Polygon/MultiPolygon/Feature, 1–6.000 ha |
+| POST | `/api/parcels` | `{name, geometry}` GeoJSON Polygon/MultiPolygon/Feature, 1–12.000 ha |
 | GET | `/api/parcels/{id}` | Một khu |
 | GET/POST | `/api/parcels/{id}/analyses` | Danh sách / chạy phân tích `{start, end, anchor}` (≤ 120 ngày). Trả 202, job chạy nền |
 | GET | `/api/analyses/{id}` | Kết quả + `bundle` + `overlay` (PNG NDVI và vùng mất rừng, `bounds` [w,s,e,n]) |

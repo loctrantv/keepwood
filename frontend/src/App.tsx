@@ -104,7 +104,7 @@ export default function App() {
             <button className="ghost full" onClick={() => { setDrawing(true); setDraft([]); setDrawErr(""); }}>+ Draw a parcel</button>
           ) : (
             <div className="card draw">
-              <p className="small">Click on the map to add corners ({draft.length} so far). Max 6,000 ha.</p>
+              <p className="small">Click on the map to add corners ({draft.length} so far). Max 12,000 ha.</p>
               <input placeholder="Parcel name" value={draftName} maxLength={80} onChange={(e) => setDraftName(e.target.value)} />
               <div className="row gap">
                 <button className="primary" onClick={saveDraft}>Save</button>

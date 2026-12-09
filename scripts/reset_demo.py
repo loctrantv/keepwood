@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Reset demo history: cancel any held Fiber invoice, then delete periods, events and analyses.
-Stop or restart keepwood-api first so no job is running. Anchors already on CKB are not affected."""
+"""Reset demo history: cancel any held Fiber invoice, then delete periods, events, analyses and preset parcels.
+Stop or restart keepwood-api first so no job is running; its next start seeds the current presets again.
+Parcels drawn by users are kept. Anchors already on CKB are not affected."""
 import json
 import sqlite3
 import sys
@@ -25,4 +26,5 @@ for pid, state, ph, inv in db.execute("select id, state, payment_hash, invoice f
         print(pid, state, st, "-> cancelled" if "result" in r else r)
 for t in ("events", "periods", "analyses"):
     print(t, "deleted", db.execute(f"delete from {t}").rowcount)
+print("preset parcels deleted", db.execute("delete from parcels where kind='preset'").rowcount)
 db.commit()

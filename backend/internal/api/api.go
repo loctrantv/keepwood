@@ -23,7 +23,7 @@ import (
 
 const (
 	maxUserParcels = 300
-	maxParcelHa    = 6000 // 60 km2, same limit as the worker
+	maxParcelHa    = 12000 // 120 km2, same limit as the worker
 	maxPeriodCKB   = 50
 )
 
@@ -251,7 +251,7 @@ func (a *API) createParcel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ha < 1 || ha > maxParcelHa {
-		writeErr(w, 400, "parcel area must be between 1 ha and 6000 ha")
+		writeErr(w, 400, "parcel area must be between 1 ha and 12000 ha")
 		return
 	}
 	if n, _ := a.st.CountUserParcels(r.Context()); n >= maxUserParcels {
@@ -287,6 +287,7 @@ func summarize(bundle string) *summary {
 				BaselineForestHa *float64 `json:"baseline_forest_ha"`
 			} `json:"sentinel2"`
 			Sentinel1 *struct {
+				LossHa     *float64 `json:"loss_ha"`
 				VHChangeDB *float64 `json:"vh_change_db"`
 			} `json:"sentinel1"`
 		} `json:"sources"`
@@ -301,7 +302,11 @@ func summarize(bundle string) *summary {
 	s2 := b.Sources.Sentinel2
 	out := &summary{LossHa: s2.LossHa, CleanShare: s2.CleanShare, BaselineForestHa: s2.BaselineForestHa}
 	if b.Sources.Sentinel1 != nil {
+		// Radar decided this period (Sentinel-2 too cloudy), so its loss is the headline figure, as in the worker.
 		out.VHChangeDB = b.Sources.Sentinel1.VHChangeDB
+		if b.Sources.Sentinel1.LossHa != nil {
+			out.LossHa = b.Sources.Sentinel1.LossHa
+		}
 	}
 	if b.Carbon != nil {
 		out.StockTCO2e, out.EmittedTCO2e = b.Carbon.StockTCO2e, b.Carbon.EmittedTCO2e

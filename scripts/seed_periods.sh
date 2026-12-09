@@ -11,7 +11,7 @@ YEAR="${1:-2026}"; FIRST="${2:-1}"; LAST="${3:-11}"; AMT="${4:-2}"
 for m in $(seq "$FIRST" "$LAST"); do
   start=$(printf '%s-%02d-01' "$YEAR" "$m")
   end=$(date -d "$start +1 month -1 day" +%F)
-  for parcel in tapajos-intact altamira-loss; do
+  for parcel in can-gio-mangrove xuan-thuy-mangrove altamira-loss; do
     r=$(curl -s -X POST "$API/api/parcels/$parcel/periods" -H "Content-Type: application/json" -H "X-Admin-Token: $TOKEN" \
       -d "{\"start\":\"$start\",\"end\":\"$end\",\"amount_ckb\":$AMT}")
     echo "$parcel $start..$end -> $(echo "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("id") or d.get("error"))')"

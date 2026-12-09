@@ -35,13 +35,13 @@ from shapely.geometry import mapping, shape
 
 from .stac_search import load_aoi, open_catalog
 
-ALGO_VERSION = "keepwood-v4"
+ALGO_VERSION = "keepwood-v5"
 # Calibrated 2026-12-08 on the control parcels in dry and rainy months (see docs/CONTROL_PARCELS.md).
 # v3 adds haze handling: v2 read thin cloud missed by SCL as forest loss (Tapajos Jan 2026: 217 ha false loss).
 FOREST_NDVI = 0.75
 NDVI_DROP = 0.20
 MIN_CLEAN = 0.60
-PATCH_HA_MIN = 3.0         # one contiguous patch this large = clearing (scattered haze specks are smaller)
+PATCH_HA_MIN = 5.0         # one contiguous patch this large = clearing; between DETER (3 ha) and PRODES (6.25 ha) mapping units
 LOSS_SHARE_MIN = 0.02      # or this share of baseline forest lost in total
 CLOUD_BUFFER_PX = 3        # grow SCL cloud/shadow mask by 30 m (cloud edges)
 MIN_SCENE_CLEAN = 0.30     # skip scenes with less than 30% clean pixels over the AOI
@@ -49,7 +49,7 @@ HAZE_BLUE_MAX = 0.07       # B02 surface reflectance above this = thin cloud / h
 SIEVE_PX = 25              # drop loss clusters smaller than 0.25 ha (scattered haze, not clearing)
 VH_DROP_DB = 3.0           # per-pixel drop of median VH backscatter vs baseline (v3 used a parcel-wide 1.5 dB)
 MAX_S2_ITEMS = 6
-MAX_AREA_KM2 = 60.0
+MAX_AREA_KM2 = 120.0
 PIXEL_M = 10.0
 
 warnings.filterwarnings("ignore", message="All-NaN slice")
