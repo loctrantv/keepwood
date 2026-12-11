@@ -11,7 +11,7 @@ Live demo: [UPDATE: URL]
 ## How a payout period works
 
 1. Keepwood makes a secret and gives the steward its hash.
-2. The steward node issues a Fiber hold invoice locked to that hash, in CKB or RUSD (stablecoin).
+2. The steward node issues a Fiber hold invoice locked to that hash, in CKB or a testnet stablecoin (SUSD; RUSD is also supported).
 3. The funder pays through the hub (funder -> hub -> steward). The money is now locked in the channels; the steward cannot claim it yet.
 4. The worker analyzes the parcel for the period and returns an Evidence Bundle (canonical JSON).
 5. Keepwood writes `KWD1 + sha256(bundle)` into a CKB testnet cell.
@@ -47,7 +47,7 @@ React + MapLibre + CCC (Cloudflare)
 Go API :8790 (chi, SQLite, ckb-sdk-go/v2) ---- CKB testnet (anchor cells)
         |                     \
 Python worker :8791            fnn funder :8227 -- fnn hub :8237 -- fnn steward :8247
-(FastAPI, rasterio)                     Fiber channels in CKB and RUSD
+(FastAPI, rasterio)                     Fiber channels in CKB and SUSD
         |
 Microsoft Planetary Computer STAC (Sentinel-2, Sentinel-1, Landsat)
 ```
@@ -58,7 +58,7 @@ The browser verifies on its own: it hashes the downloaded bundle and reads the a
 
 ```
 backend/    Go API: parcels, analyses, payout periods, CKB anchoring, Fiber client
-  internal/fiber     fnn JSON-RPC client, assets (CKB, RUSD)
+  internal/fiber     fnn JSON-RPC client, assets (CKB, SUSD, RUSD)
   internal/ckb       anchor and verify on CKB testnet
   internal/service   job queue and the payout state machine
   internal/presets   control parcels (GeoJSON)
@@ -89,12 +89,12 @@ cd backend && go build -o ../bin/keepwood-api ./cmd/api && (set -a; . ../.env.ap
 cd frontend && npm install && VITE_API_URL=http://localhost:8790 npm run dev
 ```
 
-Server setup with systemd, the LAN proxy and Cloudflare: [docs/DEPLOY.md](docs/DEPLOY.md). RUSD channels: see "Kênh stablecoin RUSD" in the same file. API reference: [docs/API.md](docs/API.md).
+Server setup with systemd, the LAN proxy and Cloudflare: [docs/DEPLOY.md](docs/DEPLOY.md). Stablecoin channels: see "Kênh stablecoin (SUSD, RUSD)" in the same file. API reference: [docs/API.md](docs/API.md).
 
 ## Limits
 
 - All three Fiber nodes run on one server (custodial demo setup).
-- Testnet CKB and testnet RUSD only. A Fiber hold lasts at most 14 days, so each period is paid when it starts; multi-month budgets would need an L1 escrow.
+- Testnet CKB and testnet SUSD only (SUSD is a community test token with no mainnet value). A Fiber hold lasts at most 14 days, so each period is paid when it starts; multi-month budgets would need an L1 escrow.
 - Thresholds were tuned on the control parcels only and have not been reviewed by remote-sensing practitioners. Boundaries are approximate.
 
 ## Next

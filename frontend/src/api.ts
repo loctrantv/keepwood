@@ -108,7 +108,7 @@ export interface Period {
   parcel_id: string;
   period_start: string;
   period_end: string;
-  asset: string;        // "CKB" or "RUSD"
+  asset: string;        // "CKB", "SUSD" or "RUSD"
   amount_base: number;  // base units (8 decimals for both)
   amount: number;       // display units of asset
   state: PeriodState;

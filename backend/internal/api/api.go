@@ -200,7 +200,7 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 	}
 	// An asset can pay out when funder, hub and steward all have a ready channel in it (funder -> hub -> steward).
 	assets := []map[string]any{}
-	for _, sym := range []string{"CKB", "RUSD"} {
+	for _, sym := range []string{"CKB", "SUSD", "RUSD"} {
 		as, ok := a.svc.Assets[sym]
 		if !ok {
 			continue
@@ -525,7 +525,7 @@ func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Start     string  `json:"start"`
 		End       string  `json:"end"`
-		Asset     string  `json:"asset"`      // CKB (default) or RUSD
+		Asset     string  `json:"asset"`      // CKB (default), SUSD or RUSD
 		Amount    float64 `json:"amount"`     // in display units of asset
 		AmountCKB float64 `json:"amount_ckb"` // older clients
 	}
@@ -543,7 +543,7 @@ func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 	}
 	as, ok := a.svc.Assets[strings.ToUpper(in.Asset)]
 	if !ok {
-		writeErr(w, 400, "asset must be CKB or RUSD")
+		writeErr(w, 400, "asset must be CKB, SUSD or RUSD")
 		return
 	}
 	if in.Amount == 0 && as.UDT == nil {

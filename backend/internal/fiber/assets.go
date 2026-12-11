@@ -40,6 +40,14 @@ func (a Asset) FromBase(v uint64) float64 { return float64(v) / a.unit() }
 // Format renders base units as "1.5 RUSD".
 func (a Asset) Format(v uint64) string { return fmt.Sprintf("%.6g %s", a.FromBase(v), a.Symbol) }
 
+// SUSDTestnet is Sapa USD, a community testnet stablecoin (xUDT, 8 decimals) recommended in the
+// Fiber dev log of 2026-12-09 while the RUSD faucet is unavailable. Faucet: https://susd.truthixify.dev/
+var SUSDTestnet = &Script{
+	CodeHash: "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb",
+	HashType: "type",
+	Args:     "0x6ff0537e5c2510e58ecf8c82766d42e8ff281c993a90189b85178ba6ee19cdc000000000",
+}
+
 // RUSDTestnet is the Stable++ RUSD stablecoin on CKB testnet, as whitelisted in fnn's testnet config.
 // Its amounts use 8 decimals (a 20 RUSD faucet claim is 2,000,000,000 base units).
 var RUSDTestnet = &Script{
@@ -54,6 +62,7 @@ type Assets map[string]Asset
 func DefaultAssets() Assets {
 	return Assets{
 		"CKB":  {Symbol: "CKB", Decimals: 8, MaxPer: 50},
+		"SUSD": {Symbol: "SUSD", Decimals: 8, UDT: SUSDTestnet, MaxPer: 5},
 		"RUSD": {Symbol: "RUSD", Decimals: 8, UDT: RUSDTestnet, MaxPer: 5},
 	}
 }

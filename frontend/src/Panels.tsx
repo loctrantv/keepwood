@@ -29,7 +29,7 @@ function Tx({ hash }: { hash: string }) {
 
 // ---------------------------------------------------------------- amounts
 
-const assetLabel = (sym: string) => (sym === "RUSD" ? "RUSD (stablecoin)" : "CKB");
+const assetLabel = (sym: string) => (sym === "CKB" ? "CKB" : `${sym} (stablecoin)`);
 const fmtAmt = (p: Period) => `${+p.amount.toFixed(4)} ${p.asset}`;
 function sumByAsset(ps: Period[]): string {
   const t: Record<string, number> = {};
@@ -59,7 +59,7 @@ export function ParcelPanel(props: {
   const [amount, setAmount] = useState(2);
   const payable = (props.assets ?? []).filter((a) => a.route_ready);
   const [asset, setAsset] = useState("");
-  const cur = payable.find((a) => a.symbol === asset) ?? payable.find((a) => a.symbol === "RUSD") ?? payable[0];
+  const cur = payable.find((a) => a.symbol === asset) ?? payable.find((a) => a.symbol !== "CKB") ?? payable[0];
   const maxAmt = cur?.max_per_period ?? 50;
   const [busy, setBusy] = useState(false);
 
@@ -130,7 +130,7 @@ export function ParcelPanel(props: {
         </div>
         <button className="ghost full" disabled={busy} onClick={() => run("analysis")}>Analyze only (no payment)</button>
         <p className="hint">
-          A payout period locks the funder's {cur?.symbol === "RUSD" ? "RUSD stablecoin" : "CKB"} in a Fiber hold invoice, analyzes the satellite data, anchors the evidence hash
+          A payout period locks the funder's {cur && cur.symbol !== "CKB" ? `${cur.symbol} stablecoin` : "CKB"} in a Fiber hold invoice, analyzes the satellite data, anchors the evidence hash
           on CKB, then pays the steward or refunds the funder.
         </p>
         {err && <div className="error">{err}</div>}
@@ -314,7 +314,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
       <div className="card">
         <div className="strong">Payment</div>
         <dl className="kv small">
-          <dt>Route</dt><dd>funder → hub → steward (Fiber, CKB testnet, {p.asset === "RUSD" ? "RUSD stablecoin channels" : "CKB channels"})</dd>
+          <dt>Route</dt><dd>funder → hub → steward (Fiber, CKB testnet, {p.asset === "CKB" ? "CKB channels" : `${p.asset} stablecoin channels`})</dd>
           <dt>Payment hash</dt><dd className="mono">{short(p.payment_hash, 10)}</dd>
           <dt>Preimage</dt><dd className="mono">{p.preimage ? short(p.preimage, 10) : "kept secret by Keepwood until release"}</dd>
           {p.preimage && <><dt>Check</dt><dd className="small">sha256(preimage) = payment hash</dd></>}

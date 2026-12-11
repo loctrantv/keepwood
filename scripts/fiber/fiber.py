@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Small CLI for the 3 Keepwood Fiber testnet nodes (stdlib only).
 
-  info               node pubkey, CKB address, on-chain CKB and RUSD balance per node
+  info               node pubkey, CKB address, on-chain CKB and stablecoin balances per node
   connect            connect funder and steward to hub over local P2P
   open [CKB]         open channels funder->hub and hub->steward (default 500 CKB each)
-  open-rusd [RUSD]   open RUSD stablecoin channels funder->hub and hub->steward (default 20 RUSD each;
-                     funder and hub need that much RUSD on L1, plus about 185 CKB each for channel cells)
-  channels           list channels and balances (CKB and RUSD)
-  hold settle|cancel [AMOUNT] [CKB|RUSD]
+  open-udt SUSD|RUSD [AMOUNT]
+                     open stablecoin channels funder->hub and hub->steward (default 200 each;
+                     funder and hub need that much of the token on L1, plus about 185 CKB each for channel cells)
+  channels           list channels and balances (CKB, SUSD, RUSD)
+  hold settle|cancel [AMOUNT] [CKB|SUSD|RUSD]
                      hold-invoice test: steward invoice locked by a Keepwood secret,
                      funder pays via hub, then settle (release) or cancel (refund)
 """
@@ -24,10 +25,16 @@ NODES = {"funder": 8227, "hub": 8237, "steward": 8247}
 P2P = {"funder": 8228, "hub": 8238, "steward": 8248}
 CKB_RPC = os.environ.get("CKB_RPC_URL", "https://testnet.ckbapp.dev/")
 SHANNON = 100_000_000
-# Stable++ RUSD on CKB testnet (whitelisted in fnn's testnet config). 8 decimals.
-RUSD = {"code_hash": "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a", "hash_type": "type",
-        "args": "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b"}
-RUSD_UNIT = 100_000_000
+# Testnet stablecoins (xUDT, 8 decimals), whitelisted in each node's config.yml.
+# SUSD: Sapa USD, community faucet https://susd.truthixify.dev/ (500 SUSD per address, CKB included).
+# RUSD: Stable++ RUSD, fnn's default testnet whitelist entry (faucet often unavailable).
+TOKENS = {
+    "SUSD": {"code_hash": "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb", "hash_type": "type",
+             "args": "0x6ff0537e5c2510e58ecf8c82766d42e8ff281c993a90189b85178ba6ee19cdc000000000"},
+    "RUSD": {"code_hash": "0x1142755a044bf2ee358cba9f2da187ce928c91cd4dc8692ded0337efa677d21a", "hash_type": "type",
+             "args": "0x878fcc6f1f08d48e87bb1c3b3d5083f23f8a39c5d5c764f253b55b998526439b"},
+}
+TOKEN_UNIT = 100_000_000
 _id = 0
 
 
@@ -93,20 +100,26 @@ def balance(script):
     return int(res["capacity"], 16) / SHANNON if res else 0.0
 
 
-def rusd_balance(lock):
-    """Sum of RUSD (xUDT amount = first 16 bytes of cell data, little endian) held by lock."""
-    q = {"script": lock, "script_type": "lock", "filter": {"script": RUSD, "script_type": "type"}}
+def udt_balance(lock, token):
+    """Sum of a token (xUDT amount = first 16 bytes of cell data, little endian) held by lock."""
+    q = {"script": lock, "script_type": "lock", "filter": {"script": TOKENS[token], "script_type": "type"}}
     total, cursor = 0, None
     while True:
         r = rpc(CKB_RPC, "get_cells", [q, "asc", "0x64"] + ([cursor] if cursor else []))
         total += sum(int.from_bytes(bytes.fromhex(c["output_data"][2:34]), "little") for c in r["objects"])
         if len(r["objects"]) < 100:
-            return total / RUSD_UNIT
+            return total / TOKEN_UNIT
         cursor = r["last_cursor"]
 
 
-def is_rusd(script):
-    return bool(script) and script.get("code_hash") == RUSD["code_hash"] and script.get("args") == RUSD["args"]
+def token_of(script):
+    """Symbol of a channel's funding UDT script: CKB for none, None if not a known token."""
+    if not script:
+        return "CKB"
+    for sym, t in TOKENS.items():
+        if script.get("code_hash") == t["code_hash"] and script.get("args") == t["args"]:
+            return sym
+    return None
 
 
 # --- commands ----------------------------------------------------------------
@@ -120,7 +133,8 @@ def cmd_info():
         lock = i["default_funding_lock_script"]
         print(json.dumps({
             "node": n, "version": i.get("version"), "pubkey": i["pubkey"],
-            "address": script_to_address(lock), "balance_ckb": balance(lock), "balance_rusd": rusd_balance(lock),
+            "address": script_to_address(lock), "balance_ckb": balance(lock),
+            **{f"balance_{t.lower()}": udt_balance(lock, t) for t in TOKENS},
             "peers": int(i["peers_count"], 16), "channels": int(i["channel_count"], 16),
             "addresses": i.get("addresses"),
         }))
@@ -164,21 +178,22 @@ def cmd_open(ckb=500):
     print("hub->steward", node("hub", "open_channel", {"pubkey": steward_pk, "funding_amount": amt, "public": True}))
 
 
-def cmd_open_rusd(amount=20):
-    amt = hex(int(amount * RUSD_UNIT))
+def cmd_open_udt(token, amount=200):
+    amt = hex(int(amount * TOKEN_UNIT))
     hub_pk = node("hub", "node_info")["pubkey"]
     steward_pk = node("steward", "node_info")["pubkey"]
     for src, dst in (("funder", hub_pk), ("hub", steward_pk)):
-        r = node(src, "open_channel", {"pubkey": dst, "funding_amount": amt, "public": True, "funding_udt_type_script": RUSD})
-        print(f"{src} RUSD channel", r)
+        r = node(src, "open_channel", {"pubkey": dst, "funding_amount": amt, "public": True,
+                                       "funding_udt_type_script": TOKENS[token]})
+        print(f"{src} {token} channel", r)
     print("wait for ChannelReady with: fiber.py channels")
 
 
 def cmd_channels():
     for n in NODES:
         for c in node(n, "list_channels", {}).get("channels", []):
-            udt = c.get("funding_udt_type_script")
-            asset, unit = ("RUSD", RUSD_UNIT) if is_rusd(udt) else ("CKB", SHANNON) if not udt else ("other UDT", 1)
+            asset = token_of(c.get("funding_udt_type_script")) or "other UDT"
+            unit = SHANNON if asset == "CKB" else TOKEN_UNIT if asset in TOKENS else 1
             print(json.dumps({
                 "node": n, "channel_id": c.get("channel_id"), "peer": c.get("pubkey"), "asset": asset,
                 "state": (c.get("state") or {}).get("state_name"), "local": int(c.get("local_balance", "0x0"), 16) / unit,
@@ -200,13 +215,13 @@ def cmd_hold(mode, amount=1, asset="CKB"):
     preimage = "0x" + secrets.token_hex(32)
     phash = "0x" + hashlib.sha256(bytes.fromhex(preimage[2:])).hexdigest()
     params = {
-        "amount": hex(int(amount * (RUSD_UNIT if asset == "RUSD" else SHANNON))), "currency": "Fibt",
+        "amount": hex(int(amount * (SHANNON if asset == "CKB" else TOKEN_UNIT))), "currency": "Fibt",
         "description": f"keepwood hold test ({mode}, {asset})", "payment_hash": phash,
         "hash_algorithm": "sha256", "expiry": hex(3600),
         "final_expiry_delta": hex(16 * 3600 * 1000),
     }
-    if asset == "RUSD":
-        params["udt_type_script"] = RUSD
+    if asset != "CKB":
+        params["udt_type_script"] = TOKENS[asset]
     inv = node("steward", "new_invoice", params)
     print("invoice created, payment_hash", phash)
     pay = node("funder", "send_payment", {"invoice": inv["invoice_address"]})
@@ -237,6 +252,6 @@ if __name__ == "__main__":
     a = sys.argv[1:] or ["info"]
     {"info": lambda: cmd_info(), "connect": lambda: cmd_connect(),
      "open": lambda: cmd_open(float(a[1]) if len(a) > 1 else 500),
-     "open-rusd": lambda: cmd_open_rusd(float(a[1]) if len(a) > 1 else 20),
+     "open-udt": lambda: cmd_open_udt(a[1].upper(), float(a[2]) if len(a) > 2 else 200),
      "channels": lambda: cmd_channels(),
      "hold": lambda: cmd_hold(a[1], float(a[2]) if len(a) > 2 else 1, a[3].upper() if len(a) > 3 else "CKB")}[a[0]]()

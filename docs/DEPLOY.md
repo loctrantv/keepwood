@@ -56,19 +56,20 @@ VITE_API_URL=https://api.<domain> npm run deploy
 
 `VITE_API_URL` được nhúng lúc build, nên đổi thì phải build lại. Thiếu biến này thì build báo lỗi luôn. URL của Worker (`https://keepwood.<account>.workers.dev` hoặc custom domain) phải có trong `KW_CORS_ORIGINS` của API.
 
-## Kênh stablecoin RUSD (Fiber)
+## Kênh stablecoin (SUSD, RUSD)
 
-Mỗi kỳ có thể trả bằng CKB hoặc RUSD (Stable++, testnet, 8 chữ số thập phân). Ba node đã whitelist RUSD trong `config.yml`.
+Mỗi kỳ có thể trả bằng CKB hoặc stablecoin testnet. Cả hai token dùng 8 chữ số thập phân.
+- **SUSD** (Sapa USD): token cộng đồng, được dev log Fiber ngày 09/12 giới thiệu. Faucet: https://susd.truthixify.dev/. Mỗi địa chỉ nhận 500 SUSD, kèm CKB cho cell, tối đa 1 lần mỗi 12 giờ. Đây là token mặc định của demo.
+- **RUSD** (Stable++): có sẵn trong whitelist mặc định của fnn, nhưng faucet hay lỗi.
 
-1. Lấy RUSD testnet. Faucet không gửi thẳng tới địa chỉ node, nên phải đi qua ví:
-   - vào trang testnet của Stable++, kết nối ví JoyID testnet;
-   - mint hoặc claim RUSD;
-   - chuyển RUSD tới địa chỉ L1 của **funder** và **hub**. Lấy địa chỉ bằng `python3 scripts/fiber/fiber.py info`.
+1. Whitelist: `python3 scripts/fiber/add_susd.py` thêm SUSD vào `config.yml` của 3 node (giữ bản `.bak-susd`). Sau đó `bash scripts/fiber/nodes.sh restart`.
+2. Lấy token cho **funder** và **hub**. Lấy địa chỉ bằng `python3 scripts/fiber/fiber.py info`. SUSD: dán địa chỉ vào faucet, hoặc gọi:
+   ```bash
+   curl -X POST https://susd.truthixify.dev/api/faucet/drip -H 'Content-Type: application/json' -d '{"address":"ckt1..."}'
+   ```
+3. Mở kênh: `python3 scripts/fiber/fiber.py open-udt SUSD 200`. Lệnh này mở 2 kênh funder → hub và hub → steward, mỗi kênh 200 SUSD. Mỗi bên kênh cần thêm khoảng 185 CKB.
+4. Chờ `ChannelReady`: `python3 scripts/fiber/fiber.py channels`. Nếu một node đang mở 2 kênh cùng lúc, node có thể báo `capacity not enough` rồi tự thử lại.
+5. Thử: `python3 scripts/fiber/fiber.py hold settle 1 SUSD`, rồi `hold cancel 1 SUSD`.
+6. `/api/status` trả `assets[].route_ready = true` cho SUSD. Giao diện khi đó cho chọn SUSD khi chạy kỳ thanh toán.
 
-   Mỗi node cần ít nhất số RUSD sẽ dùng để mở kênh, và thêm khoảng 185 CKB cho các cell của kênh.
-2. Mở kênh: `python3 scripts/fiber/fiber.py open-rusd 20`. Lệnh này mở 2 kênh funder → hub và hub → steward, mỗi kênh 20 RUSD.
-3. Chờ `ChannelReady`: `python3 scripts/fiber/fiber.py channels`.
-4. Thử hold invoice: `python3 scripts/fiber/fiber.py hold settle 1 RUSD`, rồi `hold cancel 1 RUSD`.
-5. `/api/status` trả `assets[].route_ready = true`. Giao diện khi đó cho chọn RUSD khi chạy kỳ thanh toán.
-
-Seed lịch sử bằng RUSD: `scripts/seed_periods.sh 2026 1 11 0.5 RUSD`.
+Seed lịch sử bằng SUSD: `scripts/seed_periods.sh 2026 1 11 0.5 SUSD`.
