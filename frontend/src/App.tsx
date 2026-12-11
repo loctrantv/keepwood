@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapView from "./MapView";
 import Notice, { NOTICE_KEY } from "./Notice";
-import { Analysis, Parcel, Status, api } from "./api";
-import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail } from "./Panels";
+import StatsPage from "./Stats";
+import { Analysis, Parcel, Status, api, parcelLabel } from "./api";
+import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail, resultTone } from "./Panels";
+import {
+  Badge, Button, Field, Icon, IconButton, Logo, Pagination, StatusDot, TextInput, useDismissToast, useToast,
+} from "./ui";
+
+const MINE_PAGE = 8; // user parcels per sidebar page (the server caps user parcels at 300)
 
 type View =
   | { kind: "intro" }
@@ -11,11 +17,23 @@ type View =
   | { kind: "analysis"; id: string; parcelId: string }
   | { kind: "period"; id: string; parcelId: string };
 
+const fmtArea = (ha: number) => `${Math.round(ha).toLocaleString("en-US")} ha`;
+
 export default function App() {
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
-  const [apiErr, setApiErr] = useState("");
+  const [apiDown, setApiDown] = useState(false);
   const [view, setView] = useState<View>({ kind: "intro" });
+  const [page, setPageState] = useState<"map" | "impact">(() => (location.hash === "#impact" ? "impact" : "map"));
+  const setPage = useCallback((p: "map" | "impact") => {
+    setPageState(p);
+    window.history.replaceState(null, "", p === "impact" ? "#impact" : location.pathname + location.search);
+  }, []);
+  useEffect(() => {
+    const onHash = () => setPageState(location.hash === "#impact" ? "impact" : "map");
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const [history, setHistory] = useState<View[]>([]);
   const [overlayAnalysis, setOverlayAnalysis] = useState<Analysis | null>(null);
   const [layers, setLayers] = useState({ ndvi: false, loss: true });
@@ -24,22 +42,35 @@ export default function App() {
   const [draft, setDraft] = useState<[number, number][]>([]);
   const [draftName, setDraftName] = useState("");
   const [drawErr, setDrawErr] = useState("");
+  const [saving, setSaving] = useState(false);
   const [showNotice, setShowNotice] = useState(() => {
     try { return localStorage.getItem(NOTICE_KEY) !== "1"; } catch { return true; }
   });
+  const toast = useToast();
+  const dismiss = useDismissToast();
+  const downToast = useRef(0);
+
   const closeNotice = useCallback(() => {
     try { localStorage.setItem(NOTICE_KEY, "1"); } catch { /* private mode */ }
     setShowNotice(false);
   }, []);
 
-  const loadParcels = useCallback(() => api.parcels().then(setParcels).catch((e) => setApiErr(e.message)), []);
+  const loadParcels = useCallback(() => api.parcels().then(setParcels).catch(() => setApiDown(true)), []);
   useEffect(() => { loadParcels(); }, [loadParcels]);
   useEffect(() => {
-    const load = () => api.status().then((s) => { setStatus(s); setApiErr(""); }).catch((e) => setApiErr(e.message));
+    const load = () => api.status().then((s) => { setStatus(s); setApiDown(false); }).catch(() => setApiDown(true));
     load();
     const t = setInterval(load, 20000);
     return () => clearInterval(t);
   }, []);
+  useEffect(() => {
+    if (apiDown && !downToast.current) {
+      downToast.current = toast({ tone: "danger", title: "API unreachable", text: "Retrying every 20 seconds. Data on screen may be stale.", sticky: true });
+    } else if (!apiDown && downToast.current) {
+      dismiss(downToast.current);
+      downToast.current = 0;
+    }
+  }, [apiDown, toast, dismiss]);
 
   const go = (v: View) => { setHistory((h) => [...h, view]); setView(v); };
   const back = () => {
@@ -48,6 +79,7 @@ export default function App() {
     setHistory(n);
     setView(prev ?? { kind: "intro" });
   };
+  const home = () => { setHistory([]); setView({ kind: "intro" }); };
   const selectedId = view.kind === "parcel" ? view.id : view.kind === "analysis" || view.kind === "period" ? view.parcelId : null;
   const selected = parcels.find((p) => p.id === selectedId) ?? null;
 
@@ -55,79 +87,110 @@ export default function App() {
   const onResult = useCallback((id: string, r: string) => setResults((x) => (x[id] === r ? x : { ...x, [id]: r })), []);
 
   const presets = useMemo(() => parcels.filter((p) => p.kind === "preset"), [parcels]);
-  const mine = useMemo(() => parcels.filter((p) => p.kind === "user"), [parcels]);
-  const nodesOnline = status?.fiber.filter((n) => n.online).length ?? 0;
+  const mine = useMemo(() => parcels.filter((p) => p.kind === "user").reverse(), [parcels]); // newest first
+  const [minePage, setMinePage] = useState(0);
+  const minePages = Math.max(1, Math.ceil(mine.length / MINE_PAGE));
+  useEffect(() => { if (minePage >= minePages) setMinePage(minePages - 1); }, [minePage, minePages]);
+  // Latest result per visible parcel, so map markers and sidebar dots are colored before a parcel is opened.
+  const visibleIds = useMemo(() => [...parcels.filter((p) => p.kind === "preset"), ...mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE)].map((p) => p.id).join(","), [parcels, mine, minePage]);
+  useEffect(() => {
+    if (!visibleIds) return;
+    let alive = true;
+    for (const id of visibleIds.split(",")) {
+      api.analysesPage(id, 5, 0)
+        .then((pg) => { const d = pg.items.find((a) => a.job === "done"); if (alive && d) onResult(id, d.result); })
+        .catch(() => { /* marker stays neutral */ });
+    }
+    return () => { alive = false; };
+  }, [visibleIds, onResult]);
+  const nodes = status?.fiber ?? [];
+  const nodesOnline = nodes.filter((n) => n.online).length;
+  const netTone = !status ? "neutral" : nodesOnline === nodes.length && nodes.length ? "success" : nodesOnline ? "warning" : "danger";
 
   async function saveDraft() {
     setDrawErr("");
-    if (draft.length < 3) return setDrawErr("Click at least 3 points on the map.");
+    if (draft.length < 3) return setDrawErr("Click at least 3 corners on the map.");
     if (!draftName.trim()) return setDrawErr("Give the parcel a name.");
+    setSaving(true);
     try {
       const p = await api.createParcel(draftName.trim(), { type: "Polygon", coordinates: [[...draft, draft[0]]] });
       setDrawing(false); setDraft([]); setDraftName("");
       await loadParcels();
+      toast({ tone: "success", title: "Parcel saved", text: `${p.name} · ${fmtArea(p.area_ha)}` });
       go({ kind: "parcel", id: p.id });
     } catch (e) { setDrawErr((e as Error).message); }
+    finally { setSaving(false); }
   }
 
+  const pt = selected ? parcelLabel(selected.name).title : "Parcel";
+  const crumb = view.kind === "network" ? "Network" : view.kind === "analysis" ? `${pt} / Evidence` : view.kind === "period" ? `${pt} / Payout period` : pt;
+
   return (
-    <div className="app">
+    <div className={`app ${page === "impact" ? "is-impact" : ""}`}>
       <header className="top">
-        <div className="brand" onClick={() => { setHistory([]); setView({ kind: "intro" }); }}>
-          <img src="/favicon.svg" alt="" /> <b>Keepwood</b>
-          <span className="tag">Satellite-verified forest payouts on Fiber</span>
-        </div>
-        <div className="row gap">
-        <button className="about" onClick={() => setShowNotice(true)}>About</button>
-        <button className="net" onClick={() => go({ kind: "network" })} title="Fiber nodes and anchor wallet">
-          <span className={`led ${nodesOnline === 3 ? "on" : nodesOnline ? "warn" : "off"}`} />
-          CKB testnet · Fiber {nodesOnline}/3 · worker {status?.worker_ok ? "ok" : "–"}
+        <button className="brand" onClick={home} aria-label="Keepwood home">
+          <Logo />
+          <span className="brand__name">Keepwood</span>
+          <span className="brand__tag">Satellite-verified forest payouts on Fiber</span>
         </button>
+        <nav className="topnav" aria-label="Pages">
+          <button type="button" className={page === "map" ? "is-active" : ""} aria-current={page === "map" ? "page" : undefined} onClick={() => setPage("map")}>
+            <Icon name="layers" size={14} /> Explorer
+          </button>
+          <button type="button" className={page === "impact" ? "is-active" : ""} aria-current={page === "impact" ? "page" : undefined} onClick={() => setPage("impact")}>
+            <Icon name="activity" size={14} /> Impact
+          </button>
+        </nav>
+        <div className="top__right">
+          <Badge tone="accent" dot>CKB Testnet</Badge>
+          <button className="netpill" onClick={() => go({ kind: "network" })} title="Fiber nodes, channels and wallets">
+            <span className="netpill__item"><StatusDot tone={netTone} pulse={!status} /> Fiber <b>{nodesOnline}/{nodes.length || "–"}</b></span>
+            <span className="netpill__sep opt" />
+            <span className="netpill__item opt"><Icon name="cpu" size={14} /> Worker <b>{status ? (status.worker_ok ? "online" : "down") : "…"}</b></span>
+          </button>
+          <IconButton icon="info" label="About this demo" onClick={() => setShowNotice(true)} />
         </div>
       </header>
 
       <aside className="side">
-        <section>
-          <h3>Control parcels</h3>
+        <section className="side__section">
+          <div className="side__title"><span>Control parcels</span><span className="count">{presets.length}</span></div>
           <ul className="plist">
-            {presets.map((p) => (
-              <li key={p.id} className={p.id === selectedId ? "on" : ""} onClick={() => go({ kind: "parcel", id: p.id })}>
-                <span className={`pdot ${results[p.id] ?? ""}`} />
-                <div><div>{p.name}</div><div className="muted small">{Math.round(p.area_ha).toLocaleString()} ha</div></div>
-              </li>
-            ))}
+            {presets.map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
           </ul>
         </section>
-        <section>
-          <h3>Your parcels</h3>
+
+        <section className="side__section">
+          <div className="side__title"><span>Your parcels</span><span className="count">{mine.length}</span></div>
           {!drawing ? (
-            <button className="ghost full" onClick={() => { setDrawing(true); setDraft([]); setDrawErr(""); }}>+ Draw a parcel</button>
+            <Button variant="outline" icon="pen" block onClick={() => { setDrawing(true); setDraft([]); setDrawErr(""); }}>Draw a parcel</Button>
           ) : (
-            <div className="card draw">
-              <p className="small">Click on the map to add corners ({draft.length} so far). Max 12,000 ha.</p>
-              <input placeholder="Parcel name" value={draftName} maxLength={80} onChange={(e) => setDraftName(e.target.value)} />
-              <div className="row gap">
-                <button className="primary" onClick={saveDraft}>Save</button>
-                <button className="ghost" disabled={!draft.length} onClick={() => setDraft((d) => d.slice(0, -1))}>Undo</button>
-                <button className="ghost" onClick={() => { setDrawing(false); setDraft([]); }}>Cancel</button>
+            <div className="drawbox">
+              <div className="drawbox__steps">
+                <span>Click the map to add corners</span>
+                <Badge tone={draft.length >= 3 ? "success" : "neutral"}>{draft.length} pts</Badge>
               </div>
-              {drawErr && <div className="error">{drawErr}</div>}
+              <Field label="Parcel name" hint="Max 12,000 ha. Any forest, any period since 2018." error={drawErr || undefined}>
+                <TextInput value={draftName} onChange={setDraftName} placeholder="e.g. Village forest block A" maxLength={80} autoFocus onEnter={saveDraft} />
+              </Field>
+              <div className="row gap">
+                <Button variant="primary" size="sm" icon="check" loading={saving} onClick={saveDraft}>Save</Button>
+                <Button variant="ghost" size="sm" icon="undo" disabled={!draft.length} onClick={() => setDraft((d) => d.slice(0, -1))}>Undo</Button>
+                <span className="grow" />
+                <Button variant="ghost" size="sm" onClick={() => { setDrawing(false); setDraft([]); setDrawErr(""); }}>Cancel</Button>
+              </div>
             </div>
           )}
           <ul className="plist">
-            {mine.length === 0 && !drawing && <li className="empty muted small">Draw any forest area and analyze any period since 2018.</li>}
-            {mine.map((p) => (
-              <li key={p.id} className={p.id === selectedId ? "on" : ""} onClick={() => go({ kind: "parcel", id: p.id })}>
-                <span className={`pdot ${results[p.id] ?? ""}`} />
-                <div><div>{p.name}</div><div className="muted small">{Math.round(p.area_ha).toLocaleString()} ha</div></div>
-              </li>
-            ))}
+            {mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE).map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
           </ul>
+          <Pagination page={minePage} pageSize={MINE_PAGE} total={mine.length} onChange={setMinePage} />
         </section>
-        <section className="legend small">
-          <div><span className="pdot verified_intact" /> Verified Intact → steward paid</div>
-          <div><span className="pdot needs_review" /> Needs Review → funder refunded</div>
-          <div><span className="pdot cloud_gap" /> Cloud Gap → funder refunded</div>
+
+        <section className="legend">
+          <div className="legend__row"><StatusDot tone="success" /><span><b>Verified intact</b> · steward paid</span></div>
+          <div className="legend__row"><StatusDot tone="danger" /><span><b>Needs review</b> · funder refunded</span></div>
+          <div className="legend__row"><StatusDot tone="neutral" /><span><b>Cloud gap</b> · funder refunded</span></div>
         </section>
       </aside>
 
@@ -144,12 +207,20 @@ export default function App() {
           onSelect={(id) => go({ kind: "parcel", id })}
           onDraftPoint={(pt) => setDraft((d) => [...d, pt])}
         />
-        {apiErr && <div className="toast">API unreachable: {apiErr}</div>}
+        <div className={`mapchip ${drawing ? "is-drawing" : ""}`}>
+          {drawing ? <><Icon name="pen" size={13} /> Drawing mode · click to add corners</>
+            : <><Icon name="satellite" size={13} /> Esri World Imagery · parcels colored by last result</>}
+        </div>
       </main>
 
       <section className="panel">
-        {history.length > 0 && view.kind !== "intro" && <button className="back" onClick={back}>← Back</button>}
-        {view.kind === "intro" && <Intro onPick={(id) => go({ kind: "parcel", id })} presets={presets} />}
+        {view.kind !== "intro" && (
+          <div className="panel__bar">
+            <IconButton icon="arrowLeft" label="Back" size="sm" onClick={history.length ? back : home} />
+            <span className="panel__crumb">{crumb}</span>
+          </div>
+        )}
+        {view.kind === "intro" && <Intro onPick={(id) => go({ kind: "parcel", id })} presets={presets} results={results} />}
         {view.kind === "network" && <NetworkPanel status={status} />}
         {view.kind === "parcel" && selected && (
           <ParcelPanel
@@ -170,40 +241,97 @@ export default function App() {
             onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: view.parcelId })} />
         )}
       </section>
-      {showNotice && <Notice onClose={closeNotice} />}
+      {page === "impact" && (
+        <main className="impact">
+          <StatsPage
+            onOpenPeriod={(parcelId, id) => { setPage("map"); go({ kind: "period", id, parcelId }); }}
+            onOpenParcel={(id) => { setPage("map"); go({ kind: "parcel", id }); }}
+          />
+        </main>
+      )}
+      <Notice open={showNotice} onClose={closeNotice} />
     </div>
   );
 }
 
-function Intro({ presets, onPick }: { presets: Parcel[]; onPick: (id: string) => void }) {
+function ParcelItem({ p, active, result, onClick }: { p: Parcel; active: boolean; result?: string; onClick: () => void }) {
+  const l = parcelLabel(p.name);
   return (
-    <div className="panel-body intro">
-      <div className="eyebrow">Live demo · CKB testnet</div>
-      <h2>Pay for forests that are still standing.</h2>
-      <p>
-        A funder commits a payout for a forest parcel. Keepwood checks the parcel with free satellite data and pays the steward only
-        if the forest is still there. Otherwise the money goes back to the funder.
-      </p>
-      <ol className="how small">
-        <li><b>Lock</b> The funder's payment is held in a Fiber hold invoice. Keepwood never holds the money, only the key (preimage).</li>
-        <li><b>Check</b> Sentinel-2 NDVI vs the same season last year. Sentinel-1 radar when it is cloudy. Landsat history.</li>
-        <li><b>Prove</b> The Evidence Bundle hash is written to CKB before any money moves.</li>
-        <li><b>Pay or refund</b> Verified: release the key, steward is paid in seconds. Otherwise: cancel, funder refunded instantly.</li>
-      </ol>
-      <div className="card small netzero">
-        <div className="strong">For net-zero programs</div>
-        <p className="muted">
-          Companies with net-zero targets can use Keepwood to fund forest protection beyond their value chain and see each payout
-          tied to verified results, with an estimated carbon figure. It is a <b>contribution</b>, not an offset: Keepwood issues no
-          carbon credits and makes no carbon-neutral claims.
+    <li>
+      <button className={`pitem ${active ? "is-active" : ""}`} onClick={onClick} aria-current={active || undefined}>
+        <StatusDot tone={result ? resultTone(result) : p.kind === "preset" ? "info" : "warning"} />
+        <span className="pitem__text">
+          <span className="pitem__name">{l.title}</span>
+          <span className="pitem__meta">{[l.country, fmtArea(p.area_ha), l.role].filter(Boolean).join(" · ")}</span>
+        </span>
+        <Icon name="chevronRight" size={15} className="pitem__chev" />
+      </button>
+    </li>
+  );
+}
+
+const FLOW: { icon: "lock" | "satellite" | "hash" | "zap"; title: string; text: string }[] = [
+  { icon: "lock", title: "Lock", text: "The funder's payment is held in a Fiber hold invoice. Keepwood never holds the money, only the release key." },
+  { icon: "satellite", title: "Check", text: "Sentinel-2 NDVI against the same season last year, Sentinel-1 radar when it is cloudy, Landsat history." },
+  { icon: "hash", title: "Prove", text: "The Evidence Bundle hash is written to CKB before any money moves." },
+  { icon: "zap", title: "Pay or refund", text: "Verified: release the key and the steward is paid in seconds. Otherwise the funder is refunded at once." },
+];
+
+function Intro({ presets, onPick, results }: { presets: Parcel[]; onPick: (id: string) => void; results: Record<string, string> }) {
+  return (
+    <div className="panel-body">
+      <div className="hero">
+        <Badge tone="accent" dot pulse>Live on CKB testnet</Badge>
+        <h2>Pay for forests that are still standing.</h2>
+        <p className="lead">
+          A funder commits a payout for a forest parcel. Keepwood checks it with free satellite data and pays the steward only if the
+          forest is still there. Otherwise the money goes back to the funder.
         </p>
       </div>
-      <div className="row gap wrap">
-        {presets.map((p) => <button key={p.id} className="primary" onClick={() => onPick(p.id)}>{p.name.split(" (")[0]} →</button>)}
+
+      <section className="kw-card">
+        <ol className="flow">
+          {FLOW.map((f) => (
+            <li key={f.title}>
+              <span className="flow__n"><Icon name={f.icon} size={14} /></span>
+              <div><b>{f.title}</b><span>{f.text}</span></div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <div className="stack-sm">
+        <div className="side__title" style={{ padding: 0 }}><span>Explore a control parcel</span></div>
+        <div className="quick">
+          {presets.map((p) => {
+            const l = parcelLabel(p.name);
+            return (
+            <button key={p.id} className="pitem pitem--card" onClick={() => onPick(p.id)}>
+              <StatusDot tone={results[p.id] ? resultTone(results[p.id]) : "info"} />
+              <span className="pitem__text">
+                <span className="pitem__name">{l.title}</span>
+                <span className="pitem__meta">{[l.country, fmtArea(p.area_ha), l.role].filter(Boolean).join(" · ")}</span>
+              </span>
+              <Icon name="arrowRight" size={15} className="kw-muted" />
+            </button>
+            );
+          })}
+        </div>
       </div>
-      <p className="muted small">
-        Testnet only, no real money. All three Fiber nodes are run by Keepwood for this demo. Results are for reference only and
-        have not yet been validated against field data at the surveyed sites.
+
+      <section className="kw-card">
+        <header className="kw-card__head">
+          <div className="kw-card__title"><span className="kw-card__icon"><Icon name="tree" size={15} /></span><div>For net-zero programs<div className="kw-card__subtitle">Contribution, not offset</div></div></div>
+        </header>
+        <p className="note">
+          Companies with net-zero targets can fund forest protection beyond their value chain and see each payout tied to verified
+          results, with an estimated carbon figure. Keepwood issues no carbon credits and makes no carbon-neutral claims.
+        </p>
+      </section>
+
+      <p className="note">
+        Testnet only, no real money. All Fiber nodes are run by Keepwood for this demo. Results are for reference only and have not been
+        validated against field data at the surveyed sites.
       </p>
     </div>
   );

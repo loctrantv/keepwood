@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"keepwood/backend/internal/ckb"
@@ -31,7 +32,10 @@ type Service struct {
 	Hub     *fiber.Client
 	Steward *fiber.Client
 	Assets  fiber.Assets // what periods can pay in (CKB, RUSD)
-	jobs    chan func(context.Context)
+	Escrow  *ckb.Escrow  // nil if no escrow keys configured
+	// EscrowPayout is where released tranches go by default: the funder's Fiber node L1 address
+	EscrowPayout string
+	jobs         chan func(context.Context)
 }
 
 func New(st *store.Store, w *worker.Client, a *ckb.Anchorer, funder, hub, steward *fiber.Client) *Service {
@@ -136,8 +140,20 @@ func (s *Service) QueueAnchor(a *store.Analysis) error {
 
 // ---------- payment periods
 
+// Steward modes. In ModeOwnNode the steward (cooperative, NGO) runs its own Fiber node: it issues the hold
+// invoice for Keepwood's payment hash and settles it itself with the preimage Keepwood reveals after
+// verification. Keepwood never holds the steward's keys and cannot cancel its invoice; if verification
+// fails Keepwood simply withholds the preimage and the funder's payment returns when the invoice is
+// cancelled or its HTLC expires.
+const (
+	ModeKeepwood = "keepwood"
+	ModeOwnNode  = "own_node"
+)
+
 // QueuePeriod opens a payout period of amount base units of asset (see fiber.Assets).
-func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end string, asset fiber.Asset, amount uint64) (*store.Period, error) {
+// For ModeOwnNode the period waits for the steward's invoice (SubmitInvoice) before anything is queued.
+func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end string, asset fiber.Asset, amount uint64,
+	mode, stewardPubkey string) (*store.Period, error) {
 	pre := make([]byte, 32)
 	if _, err := rand.Read(pre); err != nil {
 		return nil, err
@@ -145,12 +161,18 @@ func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end s
 	h := sha256.Sum256(pre)
 	per := &store.Period{
 		ID: store.NewID("pd"), ParcelID: p.ID, PeriodStart: start, PeriodEnd: end, Asset: asset.Symbol, Amount: int64(amount),
-		State: "created", Preimage: "0x" + hex.EncodeToString(pre), PaymentHash: "0x" + hex.EncodeToString(h[:]),
+		StewardMode: mode, StewardPubkey: stewardPubkey, State: "created", Preimage: "0x" + hex.EncodeToString(pre), PaymentHash: "0x" + hex.EncodeToString(h[:]),
 	}
 	if err := s.Store.CreatePeriod(ctx, per); err != nil {
 		return nil, err
 	}
-	s.Store.AddEvent(ctx, per.ID, "created", fmt.Sprintf("payment_hash %s (Keepwood keeps the preimage)", per.PaymentHash))
+	s.Store.AddEvent(ctx, per.ID, "created", fmt.Sprintf("Payment hash %s (Keepwood keeps the preimage)", per.PaymentHash))
+	if mode == ModeOwnNode {
+		s.set(ctx, per, "awaiting_invoice", "awaiting_invoice", fmt.Sprintf(
+			"waiting for steward node %s to issue a hold invoice for %s with this payment_hash",
+			short(stewardPubkey), asset.Format(amount)))
+		return per, nil
+	}
 	if err := s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, per) }); err != nil {
 		s.fail(ctx, per, err)
 		return nil, err
@@ -169,6 +191,9 @@ func (s *Service) set(ctx context.Context, per *store.Period, state, kind, detai
 	per.State = state
 	_ = s.Store.SavePeriod(ctx, per)
 	s.Store.AddEvent(ctx, per.ID, kind, detail)
+	if state == "settled" {
+		s.releaseFor(per)
+	}
 }
 
 func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Period) {
@@ -179,22 +204,31 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	}
 	amt := asset.Format(uint64(per.Amount))
 
-	// 1. Steward creates a hold invoice locked to Keepwood's payment hash.
-	inv, err := s.Steward.NewHoldInvoice(ctx, asset, uint64(per.Amount), per.PaymentHash,
-		fmt.Sprintf("Keepwood %s %s..%s", p.ID, per.PeriodStart, per.PeriodEnd), 3600)
-	if err != nil {
-		s.fail(ctx, per, err)
-		return
+	own := per.StewardMode == ModeOwnNode
+	// 1. Steward creates a hold invoice locked to Keepwood's payment hash (own node: already submitted).
+	if !own {
+		inv, err := s.Steward.NewHoldInvoice(ctx, asset, uint64(per.Amount), per.PaymentHash,
+			fmt.Sprintf("Keepwood %s %s..%s", p.ID, per.PeriodStart, per.PeriodEnd), 3600)
+		if err != nil {
+			s.fail(ctx, per, err)
+			return
+		}
+		per.Invoice = inv
+		s.set(ctx, per, "invoice_created", "hold_invoice", "steward issued hold invoice for "+amt)
 	}
-	per.Invoice = inv
-	s.set(ctx, per, "invoice_created", "hold_invoice", "steward issued hold invoice for "+amt)
 
 	// 2. Funder pays through the hub; the steward node receives the TLC but cannot claim it yet.
-	if _, err := s.Funder.SendPayment(ctx, inv); err != nil {
+	if _, err := s.Funder.SendPayment(ctx, per.Invoice); err != nil {
 		s.fail(ctx, per, err)
 		return
 	}
-	if err := s.waitInvoice(ctx, per.PaymentHash, "Received", 90*time.Second); err != nil {
+	if own {
+		// Keepwood cannot see the steward's invoice; the funder's payment staying in flight means it is held.
+		if err := s.waitHeld(ctx, per.PaymentHash, 15*time.Second, 90*time.Second); err != nil {
+			s.fail(ctx, per, fmt.Errorf("payment not held by the steward node: %w", err))
+			return
+		}
+	} else if err := s.waitInvoice(ctx, per.PaymentHash, "Received", 90*time.Second); err != nil {
 		st, fe, _ := s.Funder.PaymentStatus(ctx, per.PaymentHash)
 		_ = s.Steward.CancelInvoice(ctx, per.PaymentHash)
 		s.fail(ctx, per, fmt.Errorf("payment not held: %v (funder payment %s %s)", err, st, fe))
@@ -224,6 +258,17 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	s.set(ctx, per, "anchored", "anchored", "CKB tx "+a.AnchorTx)
 
 	// 5. Release or refund.
+	if own {
+		if Verified(a.Result) {
+			s.set(ctx, per, "released", "preimage_released",
+				"preimage published to the steward node; it settles the invoice itself and receives "+amt)
+		} else {
+			s.set(ctx, per, "withheld", "preimage_withheld", a.Result+": "+a.Reason+
+				". Preimage withheld: the steward cannot claim, the funder's payment returns when the invoice is cancelled or expires")
+		}
+		s.watchOwnNode(per)
+		return
+	}
 	if Verified(a.Result) {
 		if err := s.Steward.SettleInvoice(ctx, per.PaymentHash, per.Preimage); err != nil {
 			s.refund(ctx, per, "settle failed: "+err.Error())
@@ -237,6 +282,12 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 }
 
 func (s *Service) refund(ctx context.Context, per *store.Period, why string) {
+	if per.StewardMode == ModeOwnNode { // Keepwood cannot cancel the steward's invoice: withhold the preimage
+		s.set(ctx, per, "withheld", "preimage_withheld", why+
+			". Preimage withheld: the funder's payment returns when the invoice is cancelled or expires")
+		s.watchOwnNode(per)
+		return
+	}
 	if err := s.Steward.CancelInvoice(ctx, per.PaymentHash); err != nil {
 		s.fail(ctx, per, fmt.Errorf("cancel invoice failed (TLC will expire and refund on its own): %w; reason: %s", err, why))
 		return
@@ -269,8 +320,121 @@ func (s *Service) waitInvoice(ctx context.Context, hash, want string, max time.D
 
 // RevealPreimage returns the preimage only once it has been used to settle (then it is public anyway).
 func RevealPreimage(per *store.Period) string {
-	if per.State == "settled" {
+	if per.State == "settled" || (per.StewardMode == ModeOwnNode && per.State == "released") {
 		return per.Preimage
 	}
 	return ""
+}
+
+// SubmitInvoice accepts the hold invoice a steward's own node issued for an own_node period, after checking
+// it is signed by the registered steward node and asks for exactly this period's hash, amount and asset.
+func (s *Service) SubmitInvoice(ctx context.Context, per *store.Period, invoice string) error {
+	if per.StewardMode != ModeOwnNode || per.State != "awaiting_invoice" {
+		return errors.New("this period is not waiting for a steward invoice")
+	}
+	asset, ok := s.Assets[per.Asset]
+	if !ok {
+		return fmt.Errorf("unknown asset %q", per.Asset)
+	}
+	inv, err := s.Funder.ParseInvoice(ctx, invoice)
+	if err != nil {
+		return fmt.Errorf("invoice does not parse: %w", err)
+	}
+	switch {
+	case inv.Currency != "Fibt":
+		return errors.New("invoice must be a testnet (Fibt) invoice")
+	case !strings.EqualFold(inv.PaymentHash, per.PaymentHash):
+		return errors.New("invoice payment_hash is not this period's payment_hash")
+	case inv.Amount != uint64(per.Amount):
+		return fmt.Errorf("invoice amount must be %s", asset.Format(uint64(per.Amount)))
+	case !asset.Matches(inv.UDTScript):
+		return fmt.Errorf("invoice must be in %s", asset.Symbol)
+	case !strings.EqualFold(strings.TrimPrefix(inv.Payee, "0x"), strings.TrimPrefix(per.StewardPubkey, "0x")):
+		return errors.New("invoice is not signed by the steward node registered for this period")
+	case inv.HashAlgo != "" && inv.HashAlgo != "sha256":
+		return errors.New("invoice must use sha256")
+	}
+	p, err := s.Store.GetParcel(ctx, per.ParcelID)
+	if err != nil {
+		return err
+	}
+	per.Invoice = invoice
+	s.set(ctx, per, "invoice_created", "hold_invoice", fmt.Sprintf("steward node %s issued hold invoice for %s",
+		short(per.StewardPubkey), asset.Format(uint64(per.Amount))))
+	return s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, per) })
+}
+
+// waitHeld waits until the funder's payment has stayed in flight for `hold` (the steward node holds the HTLC).
+func (s *Service) waitHeld(ctx context.Context, hash string, hold, max time.Duration) error {
+	deadline, since := time.Now().Add(max), time.Time{}
+	for time.Now().Before(deadline) {
+		st, fe, err := s.Funder.PaymentStatus(ctx, hash)
+		if err == nil {
+			switch st {
+			case "Failed":
+				return fmt.Errorf("payment failed: %s", fe)
+			case "Success":
+				return errors.New("payment settled before verification")
+			case "Inflight":
+				if since.IsZero() {
+					since = time.Now()
+				}
+				if time.Since(since) >= hold {
+					return nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return errors.New("timed out")
+}
+
+// watchOwnNode follows the funder's payment until the steward node settles (released) or the payment
+// fails back to the funder (withheld). Runs outside the job queue; ResumeOwnNode restarts it after a restart.
+func (s *Service) watchOwnNode(per *store.Period) {
+	go func() {
+		ctx := context.Background()
+		for end := time.Now().Add(48 * time.Hour); time.Now().Before(end); time.Sleep(5 * time.Second) {
+			st, _, err := s.Funder.PaymentStatus(ctx, per.PaymentHash)
+			if err != nil {
+				continue
+			}
+			if st == "Success" {
+				s.set(ctx, per, "settled", "settled", "steward node settled the invoice with the released preimage")
+				return
+			}
+			if st == "Failed" {
+				msg := "payment returned to the funder"
+				if per.State == "released" {
+					msg = "steward node did not settle; " + msg
+				}
+				s.set(ctx, per, "refunded", "refunded", msg)
+				return
+			}
+		}
+	}()
+}
+
+// ResumeOwnNode restarts watchers for own_node periods that were waiting when the API stopped.
+func (s *Service) ResumeOwnNode(ctx context.Context) {
+	ps, err := s.Store.ListPeriods(ctx, "")
+	if err != nil {
+		return
+	}
+	for _, per := range ps {
+		if per.StewardMode == ModeOwnNode && (per.State == "released" || per.State == "withheld") {
+			s.watchOwnNode(per)
+		}
+	}
+}
+
+func short(pk string) string {
+	if len(pk) > 14 {
+		return pk[:8] + "…" + pk[len(pk)-6:]
+	}
+	return pk
 }

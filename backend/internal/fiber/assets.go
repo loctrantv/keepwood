@@ -1,6 +1,8 @@
 package fiber
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -11,6 +13,34 @@ type Script struct {
 	CodeHash string `json:"code_hash"`
 	HashType string `json:"hash_type"`
 	Args     string `json:"args"`
+}
+
+// Molecule encodes the script as a CKB molecule table: total size, 3 field offsets, code_hash (32 bytes),
+// hash_type (1 byte), args (4-byte length + bytes). All integers little endian.
+func (s *Script) Molecule() ([]byte, error) {
+	code, err := hex.DecodeString(strings.TrimPrefix(s.CodeHash, "0x"))
+	if err != nil || len(code) != 32 {
+		return nil, fmt.Errorf("bad code_hash")
+	}
+	args, err := hex.DecodeString(strings.TrimPrefix(s.Args, "0x"))
+	if err != nil {
+		return nil, fmt.Errorf("bad args")
+	}
+	ht, ok := map[string]byte{"data": 0, "type": 1, "data1": 2, "data2": 4}[s.HashType]
+	if !ok {
+		return nil, fmt.Errorf("bad hash_type")
+	}
+	const header = 16
+	total := header + 32 + 1 + 4 + len(args)
+	out := make([]byte, 0, total)
+	for _, v := range []int{total, header, header + 32, header + 33, len(args)} {
+		if v == len(args) {
+			out = append(out, code...)
+			out = append(out, ht)
+		}
+		out = binary.LittleEndian.AppendUint32(out, uint32(v))
+	}
+	return append(out, args...), nil
 }
 
 func (s *Script) Equal(o *Script) bool {

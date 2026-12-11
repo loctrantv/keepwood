@@ -32,7 +32,7 @@ def outline(aoi: dict, windows: list[tuple[date, date]]) -> tuple[dict, dict]:
     cat = open_catalog()
     layers, used = [], []
     for start, end in windows:
-        comp, items = s2_composite(cat, geom, grid, start, end)
+        comp, items, _ = s2_composite(cat, geom, grid, start, end)
         layers.append(comp)
         used += [it["id"] for it in items]
     with np.errstate(all="ignore"):

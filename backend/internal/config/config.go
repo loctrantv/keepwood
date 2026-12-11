@@ -17,6 +17,10 @@ type Config struct {
 	CORSOrigins   []string // allowed origins, "*" for any
 	ExplorerTx    string   // explorer URL prefix for tx hashes
 	AdminToken    string   // X-Admin-Token value that skips the rate limit (seeding scripts); empty = off
+	// escrow: the funder's L1 wallet key, Keepwood's co-signing key, default tranche destination
+	EscrowFunderKey string
+	EscrowKey       string
+	EscrowPayout    string
 }
 
 func env(k, def string) string {
@@ -28,16 +32,19 @@ func env(k, def string) string {
 
 func Load() Config {
 	return Config{
-		Addr:          env("KW_ADDR", ":8790"),
-		DBPath:        env("KW_DB", "data/keepwood.db"),
-		WorkerURL:     env("KW_WORKER_URL", "http://127.0.0.1:8791"),
-		CKBRPC:        env("KW_CKB_RPC", "https://testnet.ckbapp.dev/"),
-		AnchorKeyFile: env("KW_ANCHOR_KEY_FILE", "data/anchor.key"),
-		FunderRPC:     env("KW_FIBER_FUNDER", "http://127.0.0.1:8227"),
-		HubRPC:        env("KW_FIBER_HUB", "http://127.0.0.1:8237"),
-		StewardRPC:    env("KW_FIBER_STEWARD", "http://127.0.0.1:8247"),
-		CORSOrigins:   strings.Split(env("KW_CORS_ORIGINS", "*"), ","),
-		ExplorerTx:    env("KW_EXPLORER_TX", "https://testnet.explorer.nervos.org/transaction/"),
-		AdminToken:    env("KW_ADMIN_TOKEN", ""),
+		Addr:            env("KW_ADDR", ":8790"),
+		DBPath:          env("KW_DB", "data/keepwood.db"),
+		WorkerURL:       env("KW_WORKER_URL", "http://127.0.0.1:8791"),
+		CKBRPC:          env("KW_CKB_RPC", "https://testnet.ckbapp.dev/"),
+		AnchorKeyFile:   env("KW_ANCHOR_KEY_FILE", "data/anchor.key"),
+		FunderRPC:       env("KW_FIBER_FUNDER", "http://127.0.0.1:8227"),
+		HubRPC:          env("KW_FIBER_HUB", "http://127.0.0.1:8237"),
+		StewardRPC:      env("KW_FIBER_STEWARD", "http://127.0.0.1:8247"),
+		CORSOrigins:     strings.Split(env("KW_CORS_ORIGINS", "*"), ","),
+		ExplorerTx:      env("KW_EXPLORER_TX", "https://testnet.explorer.nervos.org/transaction/"),
+		AdminToken:      env("KW_ADMIN_TOKEN", ""),
+		EscrowFunderKey: env("KW_ESCROW_FUNDER_KEY_FILE", "data/funder.key"),
+		EscrowKey:       env("KW_ESCROW_KEY_FILE", "data/escrow.key"),
+		EscrowPayout:    env("KW_ESCROW_PAYOUT", ""),
 	}
 }

@@ -73,3 +73,31 @@ Mỗi kỳ có thể trả bằng CKB hoặc stablecoin testnet. Cả hai token 
 6. `/api/status` trả `assets[].route_ready = true` cho SUSD. Giao diện khi đó cho chọn SUSD khi chạy kỳ thanh toán.
 
 Seed lịch sử bằng SUSD: `scripts/seed_periods.sh 2026 1 11 0.5 SUSD`.
+
+## Node co-op (steward tự chạy node)
+
+```bash
+FIBER_NODES=coop bash scripts/fiber/setup.sh          # tạo fiber/coop (RPC 8257, P2P 8258)
+bin/ckbtool send -key data/anchor.key -to <địa chỉ L1 của coop> -ckb 1000
+python3 scripts/fiber/fiber.py connect                # rồi mở kênh hub -> coop (SUSD) như phần trên
+python3 scripts/fiber/coop_steward.py pubkey          # pubkey dùng làm steward_pubkey khi tạo kỳ
+sudo cp infra/systemd/keepwood-coop.service /etc/systemd/system/ && sudo systemctl enable --now keepwood-coop
+```
+
+Daemon đọc các kỳ `awaiting_invoice` có `steward_pubkey` của nó, tạo hold invoice và nộp qua `POST /api/periods/{id}/invoice`; khi kỳ `released` thì settle bằng preimage công khai, khi `withheld` thì cancel.
+
+## Escrow ngân sách trên CKB L1
+
+```bash
+bin/ckbtool keygen -key data/funder.key     # ví L1 của funder (demo), không ghi đè file có sẵn
+bin/ckbtool keygen -key data/escrow.key     # khoá đồng ký của Keepwood
+bin/ckbtool send -key data/anchor.key -to $(bin/ckbtool addr -key data/funder.key) -ckb 2000
+echo "KW_ESCROW_PAYOUT=<địa chỉ L1 của node funder>" >> .env.api
+sudo systemctl restart keepwood-api         # log: "escrow multisig" address=...
+
+curl -X POST -H "X-Admin-Token: $KW_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"months":6,"tranche_ckb":61,"deadline":"2027-06-30T00:00:00Z"}' \
+  http://127.0.0.1:8790/api/parcels/u-minh-thuong-peat/escrows
+```
+
+Chờ giao dịch cấp tiền cho ví funder được xác nhận (khoảng 1 phút) trước khi tạo escrow. Mỗi phần nhả tối thiểu 61 CKB (dung lượng tối thiểu của một cell). Khoá hoàn tiền tính theo số block (`deadline_block`, ước từ tốc độ 2000 block gần nhất), nên giờ thực tế có thể lệch vài phút so với `deadline`. Sau block đó, funder tự gửi giao dịch hoàn tiền: `bin/ckbtool broadcast -tx es_xxx-refund.json`. Nếu cả hai bên đồng ý đóng sớm: `bin/ckbtool escrow-close -key data/funder.key -cokey data/escrow.key -cell <tx>:<index>`.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ func (a *API) Router() http.Handler {
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/status", a.status)
+		r.Get("/stats", a.stats)
 		r.Get("/parcels", a.listParcels)
 		r.With(a.rate).Post("/parcels", a.createParcel)
 		r.Get("/parcels/{id}", a.getParcel)
@@ -57,6 +59,13 @@ func (a *API) Router() http.Handler {
 		r.Get("/analyses/{id}/verify", a.verifyAnalysis)
 		r.Get("/periods", a.listPeriods)
 		r.Get("/periods/{id}", a.getPeriod)
+		r.With(a.rate).Post("/periods/{id}/invoice", a.submitInvoice)
+		r.Get("/escrows", a.listEscrows)
+		r.Get("/escrows/{id}", a.getEscrow)
+		r.Get("/escrows/{id}/refund-tx", a.refundTx)
+		r.With(a.rate).Post("/escrows/{id}/refund", a.refundEscrow)
+		r.Get("/parcels/{id}/escrows", a.listEscrows)
+		r.Post("/parcels/{id}/escrows", a.createEscrow)
 	})
 	return r
 }
@@ -217,6 +226,10 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 		}
 		out["anchor"] = an
 	}
+	if e := a.svc.Escrow; e != nil {
+		out["escrow"] = map[string]any{"multisig": e.Address, "funder": e.Funder.Address, "payout": a.svc.EscrowPayout,
+			"keepwood_pubkey": e.KeepwoodPK, "script": "secp256k1_blake160_multisig_all (2-of-2)"}
+	}
 	out["worker_ok"] = a.svc.Worker.Health(ctx) == nil
 	writeJSON(w, 200, out)
 }
@@ -359,7 +372,43 @@ func (a *API) analysisView(an *store.Analysis, full bool) analysisOut {
 	return o
 }
 
+// pageParams reads ?limit=&offset=. Without limit the old unpaged list is returned (oldest first).
+func pageParams(r *http.Request) (limit, offset int, paged bool, err error) {
+	q := r.URL.Query()
+	if q.Get("limit") == "" {
+		return 0, 0, false, nil
+	}
+	limit, err = strconv.Atoi(q.Get("limit"))
+	if err != nil || limit < 1 || limit > 100 {
+		return 0, 0, false, errors.New("limit must be 1-100")
+	}
+	if v := q.Get("offset"); v != "" {
+		if offset, err = strconv.Atoi(v); err != nil || offset < 0 {
+			return 0, 0, false, errors.New("offset must be >= 0")
+		}
+	}
+	return limit, offset, true, nil
+}
+
 func (a *API) listAnalyses(w http.ResponseWriter, r *http.Request) {
+	limit, offset, paged, err := pageParams(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if paged {
+		pg, err := a.st.PageAnalyses(r.Context(), chi.URLParam(r, "id"), limit, offset)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		out := store.Page[analysisOut]{Items: make([]analysisOut, 0, len(pg.Items)), Total: pg.Total, Limit: limit, Offset: offset}
+		for _, an := range pg.Items {
+			out.Items = append(out.Items, a.analysisView(an, false))
+		}
+		writeJSON(w, 200, out)
+		return
+	}
 	as, err := a.st.ListAnalyses(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -495,6 +544,24 @@ func (a *API) periodView(ctx context.Context, p *store.Period, full bool) period
 }
 
 func (a *API) listPeriods(w http.ResponseWriter, r *http.Request) {
+	limit, offset, paged, err := pageParams(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if paged {
+		pg, err := a.st.PagePeriods(r.Context(), chi.URLParam(r, "id"), limit, offset)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		out := store.Page[periodOut]{Items: make([]periodOut, 0, len(pg.Items)), Total: pg.Total, Limit: limit, Offset: offset}
+		for _, p := range pg.Items {
+			out.Items = append(out.Items, a.periodView(r.Context(), p, false))
+		}
+		writeJSON(w, 200, out)
+		return
+	}
 	ps, err := a.st.ListPeriods(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -516,6 +583,27 @@ func (a *API) getPeriod(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, a.periodView(r.Context(), p, true))
 }
 
+// submitInvoice: a steward running its own Fiber node posts the hold invoice it issued for the period.
+func (a *API) submitInvoice(w http.ResponseWriter, r *http.Request) {
+	per, err := a.st.GetPeriod(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		a.notFoundOr500(w, err)
+		return
+	}
+	var in struct {
+		Invoice string `json:"invoice"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&in); err != nil || in.Invoice == "" {
+		writeErr(w, 400, "body must be {\"invoice\": \"fibt...\"}")
+		return
+	}
+	if err := a.svc.SubmitInvoice(r.Context(), per, strings.TrimSpace(in.Invoice)); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 202, a.periodView(r.Context(), per, false))
+}
+
 func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 	p, err := a.st.GetParcel(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
@@ -525,9 +613,11 @@ func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Start     string  `json:"start"`
 		End       string  `json:"end"`
-		Asset     string  `json:"asset"`      // CKB (default), SUSD or RUSD
-		Amount    float64 `json:"amount"`     // in display units of asset
-		AmountCKB float64 `json:"amount_ckb"` // older clients
+		Asset     string  `json:"asset"`          // CKB (default), SUSD or RUSD
+		Steward   string  `json:"steward"`        // keepwood (default) | own_node
+		StewardPK string  `json:"steward_pubkey"` // own_node: the steward's Fiber node pubkey
+		Amount    float64 `json:"amount"`         // in display units of asset
+		AmountCKB float64 `json:"amount_ckb"`     // older clients
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
 		writeErr(w, 400, "invalid JSON")
@@ -553,7 +643,20 @@ func (a *API) createPeriod(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("amount must be > 0 and <= %g %s (testnet demo)", as.MaxPer, as.Symbol))
 		return
 	}
-	per, err := a.svc.QueuePeriod(r.Context(), p, start, end, as, as.ToBase(in.Amount))
+	mode := service.ModeKeepwood
+	if in.Steward == service.ModeOwnNode {
+		mode = service.ModeOwnNode
+		pk := strings.TrimPrefix(strings.ToLower(in.StewardPK), "0x")
+		if len(pk) != 66 || (pk[:2] != "02" && pk[:2] != "03") || strings.Trim(pk, "0123456789abcdef") != "" {
+			writeErr(w, 400, "steward_pubkey must be the steward node's compressed public key (66 hex chars)")
+			return
+		}
+		in.StewardPK = pk
+	} else if in.Steward != "" && in.Steward != service.ModeKeepwood {
+		writeErr(w, 400, "steward must be keepwood or own_node")
+		return
+	}
+	per, err := a.svc.QueuePeriod(r.Context(), p, start, end, as, as.ToBase(in.Amount), mode, in.StewardPK)
 	if err != nil {
 		writeErr(w, 503, err.Error())
 		return

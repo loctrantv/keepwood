@@ -5,6 +5,7 @@ package fiber
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -163,4 +164,53 @@ func (c *Client) SettleInvoice(ctx context.Context, paymentHash, preimage string
 
 func (c *Client) CancelInvoice(ctx context.Context, paymentHash string) error {
 	return c.Call(ctx, "cancel_invoice", map[string]any{"payment_hash": paymentHash}, nil)
+}
+
+// ParsedInvoice is what Keepwood checks in an invoice issued by a steward's own node.
+type ParsedInvoice struct {
+	Currency    string
+	Amount      uint64
+	PaymentHash string
+	UDTScript   string // molecule-encoded Script hex, empty for CKB
+	Payee       string // payee public key (hex, compressed)
+	HashAlgo    string
+}
+
+func (c *Client) ParseInvoice(ctx context.Context, invoice string) (*ParsedInvoice, error) {
+	var r struct {
+		Invoice struct {
+			Currency string `json:"currency"`
+			Amount   string `json:"amount"`
+			Data     struct {
+				PaymentHash string           `json:"payment_hash"`
+				Attrs       []map[string]any `json:"attrs"`
+			} `json:"data"`
+		} `json:"invoice"`
+	}
+	if err := c.Call(ctx, "parse_invoice", map[string]any{"invoice": invoice}, &r); err != nil {
+		return nil, err
+	}
+	p := &ParsedInvoice{Currency: r.Invoice.Currency, Amount: ParseHex(r.Invoice.Amount), PaymentHash: r.Invoice.Data.PaymentHash}
+	for _, a := range r.Invoice.Data.Attrs {
+		if v, ok := a["udt_script"].(string); ok {
+			p.UDTScript = v
+		}
+		if v, ok := a["payee_public_key"].(string); ok {
+			p.Payee = v
+		}
+		if v, ok := a["hash_algorithm"].(string); ok {
+			p.HashAlgo = v
+		}
+	}
+	return p, nil
+}
+
+// Matches reports whether an invoice's udt_script attribute (molecule-encoded Script) is exactly this
+// asset's script. A CKB invoice has no udt_script.
+func (a Asset) Matches(udtScriptHex string) bool {
+	if a.UDT == nil {
+		return udtScriptHex == ""
+	}
+	want, err := a.UDT.Molecule()
+	return err == nil && strings.EqualFold(strings.TrimPrefix(udtScriptHex, "0x"), hex.EncodeToString(want))
 }

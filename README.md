@@ -20,11 +20,25 @@ Live demo: [UPDATE: URL]
 
 Keepwood never holds the money. It only decides whether to release the secret, and that decision is public on CKB.
 
-## Forest check (keepwood-v5)
+### Steward on its own node
+
+A cooperative or NGO can run its own Fiber node instead of using Keepwood's. The period is created with the steward node's public key; the steward node issues the hold invoice for Keepwood's hash and posts it to the API. Keepwood checks that the invoice is signed by that node and matches the amount, asset and hash, then pays it. If the forest is verified Keepwood publishes the secret and the steward node settles the invoice itself; if not, the secret is withheld and the funder's payment returns. Keepwood never touches the steward's keys or funds. Daemon: `scripts/fiber/coop_steward.py`.
+
+### Multi-month budget escrow (CKB L1)
+
+A Fiber hold lasts at most 14 days, so a funder who commits for many months locks the budget on CKB L1 instead:
+
+- The budget sits in a 2-of-2 multisig cell (funder + Keepwood, standard `secp256k1_blake160_multisig_all` script, no custom contract).
+- Each time a month is verified and paid, both keys sign a release of one tranche to the funder's Fiber wallet to fund the next payout; the rest goes back into a new multisig cell.
+- For every escrow cell both keys pre-sign a refund to the funder whose input carries an absolute block-number `since` (the block expected at the deadline). The chain rejects it before that block and accepts it after, so the funder can recover unused budget without Keepwood, and cannot pull it back early. (The standard multisig lock only accepts a block-number `since` here; a timestamp `since` fails with script error -23.)
+- Months that fail verification release nothing; their tranche returns to the funder at the deadline.
+
+## Forest check (keepwood-v6)
 
 - Sentinel-2 L2A median NDVI on a 10 m grid, against the same dates one year earlier. Cloud and shadow masked by SCL with a 3 px buffer, thin haze masked by blue reflectance.
+- Tiles from the same day count as one observation; a pixel needs 2 clean dates when 2 or more exist, so a single cloudy or flooded scene cannot fake a loss.
 - Loss pixel: baseline NDVI >= 0.75 and a drop >= 0.20. Needs review if one patch >= 5 ha or loss >= 2% of baseline forest.
-- If Sentinel-2 is under 60% clean: Sentinel-1 RTC, per-pixel VH drop >= 3 dB, same patch rule.
+- If Sentinel-2 is under 60% clean: Sentinel-1 RTC, per-pixel VH drop >= 3 dB, same patch rule. Radar is compared only inside known forest: the baseline Sentinel-2 forest, or if the baseline was cloudy, the forest seen in the previous 365 days.
 - Landsat 2015 as long-term history. Carbon estimate: 708.3 tCO2e/ha (IPCC 2006 Tier 1, tropical rain forest).
 
 Calibration notes and control parcels: [docs/CONTROL_PARCELS.md](docs/CONTROL_PARCELS.md).
@@ -34,10 +48,15 @@ Calibration notes and control parcels: [docs/CONTROL_PARCELS.md](docs/CONTROL_PA
 | Parcel | Boundary | Expected |
 |---|---|---|
 | Can Gio mangroves, Vietnam | OSM biosphere reserve, trimmed to dry-season forest (6,384 ha) | Verified intact |
-| Xuan Thuy mangroves, Vietnam | OSM national park (Ramsar), trimmed to the mangrove belt (1,191 ha) | Verified intact |
-| Altamira clearing, Brazil | Forest around INPE DETER alert 26204, 2025 forest cover (1,172 ha) | Needs review from mid 2026 |
+| U Minh Thuong peat forest, Vietnam | OSM national park, melaleuca forest on peat ringed by canals and rice fields (7,995 ha) | Verified intact |
+| Leuweung Sancang, Indonesia | OSM nature reserve, lowland coastal forest in West Java, sea part removed (2,161 ha) | Verified intact |
+| Altamira clearing, Brazil | INPE DETER alert 26215 polygon buffered 450 m and smoothed (884 ha) | Needs review from mid 2026 |
 
 Users can also draw their own parcel (up to 12,000 ha) and analyze any period from 2018.
+
+## Impact page
+
+`/#impact` reads `GET /api/stats` and shows the ledger as a report: the median time from evidence anchored on CKB to the steward being paid over Fiber, area and forest under watch, periods paid and refunded, which sensor carried each decision, a parcel × month outcome matrix (click a cell to open the period), forest loss per month, the L1 escrow tranches, and the latest anchors with explorer links. Every chart has a table view.
 
 ## Architecture
 
@@ -59,7 +78,8 @@ The browser verifies on its own: it hashes the downloaded bundle and reads the a
 ```
 backend/    Go API: parcels, analyses, payout periods, CKB anchoring, Fiber client
   internal/fiber     fnn JSON-RPC client, assets (CKB, SUSD, RUSD)
-  internal/ckb       anchor and verify on CKB testnet
+  internal/ckb       anchor and verify on CKB testnet, 2-of-2 multisig budget escrow
+  cmd/ckbtool        wallet helper: addr, send, keygen, broadcast a pre-signed tx
   internal/service   job queue and the payout state machine
   internal/presets   control parcels (GeoJSON)
 worker/     Python satellite worker (/analyze), tools/forest_outline.py, samples/
@@ -93,15 +113,16 @@ Server setup with systemd, the LAN proxy and Cloudflare: [docs/DEPLOY.md](docs/D
 
 ## Limits
 
-- All three Fiber nodes run on one server (custodial demo setup).
-- Testnet CKB and testnet SUSD only (SUSD is a community test token with no mainnet value). A Fiber hold lasts at most 14 days, so each period is paid when it starts; multi-month budgets would need an L1 escrow.
-- Thresholds were tuned on the control parcels only and have not been reviewed by remote-sensing practitioners. Boundaries are approximate.
+- Demo nodes (funder, hub, steward, co-op) run on one server. The co-op node shows the own-node flow but is not yet run by a real cooperative.
+- Testnet CKB and testnet SUSD only (SUSD is a community test token with no mainnet value).
+- The escrow holds CKB; an SUSD escrow needs xUDT handling in the multisig txs. In the demo both escrow keys sit on the server; in production the funder signs from its own wallet.
+- Thresholds were tuned on the control parcels only; the review pack for practitioners is [docs/THRESHOLD_REVIEW.md](docs/THRESHOLD_REVIEW.md). Boundaries are approximate.
 
 ## Next
 
-1. CKB L1 escrow for multi-month budgets.
-2. Radar and optical threshold review with remote-sensing practitioners.
-3. Wallets controlled by cooperatives and NGOs.
+1. Stablecoin (xUDT) escrow and funder signing from a browser wallet (JoyID via CCC).
+2. Threshold changes from the practitioner review, mangrove-specific index and tide filter.
+3. Co-op wallets without a full node: Fiber hosted LSP (v0.11) for stewards on a phone.
 4. Independent review of the forest method and field checks.
 
 ## License

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import maplibregl, { GeoJSONSource, ImageSource, LngLatBoundsLike, Map as MLMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { RESULT_LABEL, humanize, parcelLabel } from "./api";
 import type { Geometry, Overlay, Parcel } from "./api";
 
 interface Props {
@@ -45,21 +46,86 @@ function bboxOf(g: Geometry): [number, number, number, number] {
   return b;
 }
 
+type Ring = [number, number][];
+
+/** Outer rings of a Polygon or MultiPolygon. */
+function outerRings(g: Geometry): Ring[] {
+  const c = g.coordinates as unknown;
+  if (g.type === "Polygon") return [(c as Ring[])[0]];
+  if (g.type === "MultiPolygon") return (c as Ring[][]).map((poly) => poly[0]);
+  return [];
+}
+
+/** A point inside the polygon, near its middle: the midpoint of the widest inside span on a few horizontal scan lines. */
+function anchorPoint(g: Geometry): [number, number] {
+  const b = bboxOf(g);
+  const rings = outerRings(g);
+  let best: [number, number] = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  let bestW = -1;
+  for (const f of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+    const y = b[1] + (b[3] - b[1]) * f;
+    for (const r of rings) {
+      const xs: number[] = [];
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const [x1, y1] = r[i], [x2, y2] = r[j];
+        if ((y1 > y) !== (y2 > y)) xs.push(x1 + ((y - y1) * (x2 - x1)) / (y2 - y1));
+      }
+      xs.sort((a, c) => a - c);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        // prefer spans near the middle line: penalize off-center scan lines a little
+        const w = (xs[k + 1] - xs[k]) * (1 - Math.abs(f - 0.5));
+        if (w > bestW) { bestW = w; best = [(xs[k] + xs[k + 1]) / 2, y]; }
+      }
+    }
+  }
+  return best;
+}
+
 const corners = (b: [number, number, number, number]): [[number, number], [number, number], [number, number], [number, number]] => [
   [b[0], b[3]], [b[2], b[3]], [b[2], b[1]], [b[0], b[1]],
 ];
+
+const NEAR_ZOOM = 8; // from this zoom every marker shows its full label
+
+const TREE_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 6 11h3l-4 6h14l-4-6h3zM12 17v4"/></svg>`;
+
+function resultColor(result: string | undefined, kind: string) {
+  if (result === "needs_review") return "#f87171";
+  if (result === "verified_intact" || result === "verified_intact_radar") return "#34d399";
+  if (result === "cloud_gap") return "#94a3b8";
+  return kind === "preset" ? "#60a5fa" : "#fbbf24";
+}
+
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+
+/** Marker element: a pin that opens into a label card (name, country · area, last result). */
+function markerHtml(x: Parcel, result: string | undefined) {
+  const l = parcelLabel(x.name);
+  const meta = [l.country, `${Math.round(x.area_ha).toLocaleString("en-US")} ha`].filter(Boolean).join(" · ");
+  const res = result ? RESULT_LABEL[result] ?? humanize(result) : x.kind === "preset" ? "No result yet" : "Your parcel";
+  return `<span class="mk__pin">${TREE_SVG}</span><span class="mk__card"><span class="mk__title">${esc(l.title)}</span>` +
+    `<span class="mk__meta">${esc(meta)}</span><span class="mk__res"><i></i>${esc(res)}</span></span><span class="mk__tail"></span><span class="mk__dot"></span>`;
+}
 
 export default function MapView(p: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<MLMap | null>(null);
   const ready = useRef(false);
+  const markers = useRef(new Map<string, { marker: maplibregl.Marker; el: HTMLButtonElement; key: string }>());
   const cb = useRef(p);
   cb.current = p;
 
   useEffect(() => {
-    const m = new maplibregl.Map({ container: el.current!, style: STYLE, center: [-54.4, -4.6], zoom: 5.4, attributionControl: { compact: true } });
+    const m = new maplibregl.Map({ container: el.current!, style: STYLE, center: [108, 2], zoom: 3.6, attributionControl: { compact: true } });
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
+    // the map is hidden while the Impact page is open: resize when its box changes
+    const ro = new ResizeObserver(() => m.resize());
+    ro.observe(el.current!);
+    m.once("remove", () => ro.disconnect());
+    const zoomClass = () => el.current?.classList.toggle("map--near", m.getZoom() >= NEAR_ZOOM);
+    m.on("zoom", zoomClass);
+    zoomClass();
     m.on("load", () => {
       m.addSource("parcels", { type: "geojson", data: EMPTY });
       m.addSource("ndvi", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
@@ -75,9 +141,9 @@ export default function MapView(p: Props) {
         id: "parcel-line", type: "line", source: "parcels",
         paint: { "line-color": ["get", "color"], "line-width": ["case", ["get", "selected"], 3, 1.6] },
       });
-      m.addLayer({ id: "draft-fill", type: "fill", source: "draft", filter: ["==", "$type", "Polygon"], paint: { "fill-color": "#ffd166", "fill-opacity": 0.2 } });
-      m.addLayer({ id: "draft-line", type: "line", source: "draft", paint: { "line-color": "#ffd166", "line-width": 2, "line-dasharray": [2, 1] } });
-      m.addLayer({ id: "draft-pts", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 4, "circle-color": "#ffd166" } });
+      m.addLayer({ id: "draft-fill", type: "fill", source: "draft", filter: ["==", "$type", "Polygon"], paint: { "fill-color": "#3ee6a3", "fill-opacity": 0.2 } });
+      m.addLayer({ id: "draft-line", type: "line", source: "draft", paint: { "line-color": "#3ee6a3", "line-width": 2, "line-dasharray": [2, 1] } });
+      m.addLayer({ id: "draft-pts", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 4, "circle-color": "#3ee6a3" } });
       m.on("click", "parcel-fill", (e) => {
         if (cb.current.drawing) return;
         const id = e.features?.[0]?.properties?.id;
@@ -92,7 +158,8 @@ export default function MapView(p: Props) {
       sync();
     });
     map.current = m;
-    return () => { m.remove(); map.current = null; ready.current = false; };
+    const ms = markers.current;
+    return () => { ms.forEach((v) => v.marker.remove()); ms.clear(); m.remove(); map.current = null; ready.current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -100,13 +167,7 @@ export default function MapView(p: Props) {
     const m = map.current;
     if (!m || !ready.current) return;
     const { parcels, selectedId, resultByParcel, overlay, showNdvi, showLoss, drawing, draftPoints } = cb.current;
-    const color = (id: string, kind: string) => {
-      const r = resultByParcel[id];
-      if (r === "needs_review") return "#ff5d5d";
-      if (r === "verified_intact" || r === "verified_intact_radar") return "#5fd08a";
-      if (r === "cloud_gap") return "#9aa5b1";
-      return kind === "preset" ? "#7cc4ff" : "#ffd166";
-    };
+    const color = (id: string, kind: string) => resultColor(resultByParcel[id], kind);
     (m.getSource("parcels") as GeoJSONSource).setData({
       type: "FeatureCollection",
       features: parcels.map((x) => ({
@@ -114,6 +175,41 @@ export default function MapView(p: Props) {
         properties: { id: x.id, color: color(x.id, x.kind), selected: x.id === selectedId },
       })),
     });
+    // Markers: add new, update changed, remove gone.
+    const seen = new Set<string>();
+    for (const x of parcels) {
+      seen.add(x.id);
+      const r = resultByParcel[x.id];
+      const b = bboxOf(x.geometry);
+      const key = `${x.name}|${x.area_ha}|${r ?? ""}|${b.join(",")}`;
+      let mk = markers.current.get(x.id);
+      if (!mk) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mk";
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (!cb.current.drawing) cb.current.onSelect(x.id);
+        });
+        const marker = new maplibregl.Marker({ element: btn, anchor: "bottom" }).setLngLat(anchorPoint(x.geometry)).addTo(m);
+        mk = { marker, el: btn, key: "" };
+        markers.current.set(x.id, mk);
+      }
+      if (mk.key !== key) {
+        mk.el.innerHTML = markerHtml(x, r);
+        mk.el.style.setProperty("--mk", resultColor(r, x.kind));
+        mk.el.setAttribute("aria-label", `${parcelLabel(x.name).title}: ${r ? RESULT_LABEL[r] ?? humanize(r) : "no result yet"}`);
+        mk.marker.setLngLat(anchorPoint(x.geometry));
+        mk.key = key;
+      }
+      const sel = x.id === selectedId;
+      mk.el.classList.toggle("is-selected", sel);
+      mk.el.classList.toggle("is-drawing", drawing);
+      mk.el.style.zIndex = sel ? "3" : "";
+      mk.el.tabIndex = drawing ? -1 : 0;
+    }
+    for (const [id, v] of markers.current) if (!seen.has(id)) { v.marker.remove(); markers.current.delete(id); }
+
     const setImg = (id: "ndvi" | "loss", url: string | null | undefined, on: boolean) => {
       const src = m.getSource(id) as ImageSource;
       if (url && on && overlay) src.updateImage({ url, coordinates: corners(overlay.bounds) });

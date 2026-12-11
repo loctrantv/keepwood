@@ -14,9 +14,22 @@ Base: `http://<server>:8790`. CORS theo `KW_CORS_ORIGINS`. Các lệnh POST gi�
 | GET | `/api/analyses/{id}/bundle` | Đúng các byte đã hash: `sha256(body) == bundle_sha256` |
 | POST | `/api/analyses/{id}/anchor` | Ghi hash lên CKB testnet nếu chưa ghi |
 | GET | `/api/analyses/{id}/verify` | Server đọc tx trên chain và so hash (frontend sẽ tự làm lại bằng CCC) |
-| GET/POST | `/api/parcels/{id}/periods` | Danh sách / chạy kỳ thanh toán `{start, end, asset, amount}`: `asset` là `CKB` (mặc định, ≤ 50) `SUSD` hoặc `RUSD` (≤ 5). `amount_ckb` cũ vẫn nhận |
-| GET | `/api/periods/{id}` | Trạng thái, nhật ký sự kiện, phân tích. `preimage` chỉ hiện khi đã `settled` |
+| GET/POST | `/api/parcels/{id}/periods` | Danh sách / chạy kỳ thanh toán `{start, end, asset, amount, steward, steward_pubkey}`: `asset` là `CKB` (mặc định, ≤ 50) `SUSD` hoặc `RUSD` (≤ 5). `steward` là `keepwood` (mặc định) hoặc `own_node`, khi đó `steward_pubkey` là pubkey nén (66 hex) của node Fiber của steward. `amount_ckb` cũ vẫn nhận |
+| GET | `/api/periods/{id}` | Trạng thái, nhật ký sự kiện, phân tích. `preimage` hiện khi đã `settled`, hoặc khi `own_node` và `released` |
+| POST | `/api/periods/{id}/invoice` | `{invoice}`: node của steward (chế độ `own_node`) nộp hold invoice nó tạo cho `payment_hash` của kỳ. Keepwood kiểm payee = `steward_pubkey`, số tiền, tài sản, currency `Fibt`, hash sha256, rồi funder trả |
+| GET | `/api/parcels/{id}/escrows`, `/api/escrows` | Danh sách escrow ngân sách nhiều tháng |
+| POST | `/api/parcels/{id}/escrows` | Cần `X-Admin-Token`. `{months, tranche_ckb, deadline, payout_to?}`: khoá `months × (tranche + 0,001) + 0,001` CKB từ ví funder vào multisig 2-of-2, `deadline` RFC3339 |
+| GET | `/api/escrows/{id}` | Trạng thái, số dư, số phần đã nhả, sự kiện |
+| GET | `/api/escrows/{id}/refund-tx` | Giao dịch hoàn tiền đã ký đủ 2 chữ ký (JSON CKB), có `since` là số block tuyệt đối (`deadline_block`). Funder giữ file này và tự gửi được: `ckbtool broadcast -tx file.json` |
+| POST | `/api/escrows/{id}/refund` | Gửi giao dịch hoàn tiền; bị từ chối trước block `deadline_block` (block ước tính tại `deadline`; chain cũng từ chối: `Immature`) |
+
+Thống kê: `GET /api/stats` trả một bản tổng hợp cho trang Impact (`/#impact`), cache 10 giây: số khu, diện tích và rừng nền; số kỳ theo kết quả; tiền đã trả và hoàn theo tài sản; nguồn bằng chứng (Sentinel-2, radar Sentinel-1, không có dữ liệu); số bundle đã anchor; carbon ước tính; thời gian từ lúc anchor đến lúc trả và từ lúc khoá tiền đến lúc đóng kỳ (trung vị, p90, lấy từ nhật ký sự kiện); escrow; bảng theo tháng; ma trận khu × tháng; 8 anchor mới nhất.
+
+Phân trang: `GET /api/parcels/{id}/periods`, `GET /api/parcels/{id}/analyses` và `GET /api/periods` nhận `?limit=1..100&offset=0`, trả `{items, total, limit, offset}`, mới nhất trước (theo ngày bắt đầu kỳ). Không có `limit` thì trả mảng đầy đủ, cũ nhất trước, như trước đây (`/api/periods` giới hạn 200 dòng).
 
 Trạng thái kỳ: `created → invoice_created → funds_held → analyzing → analyzed → anchored → settled | refunded` (hoặc `failed`).
+Chế độ `own_node`: `created → awaiting_invoice → invoice_created → funds_held → … → anchored → released → settled` hoặc `→ withheld → refunded`.
+
+Trạng thái escrow: `funding → active → empty | refunded` (hoặc `failed`). Mỗi kỳ `settled` của khu nhả một phần (`tranche`) tới `payout_to` (mặc định ví L1 của node funder), phần còn lại sang một cell multisig mới kèm giao dịch hoàn tiền ký lại.
 
 Anchor: 1 output cell của ví anchor, data = `"KWD1"` (4 byte) + SHA‑256 bundle (32 byte).

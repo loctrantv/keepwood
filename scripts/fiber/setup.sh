@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install fnn and prepare 3 Fiber testnet nodes (funder, hub, steward).
-# Safe to re-run: existing keys and configs are kept.
+# Install fnn and prepare the Fiber testnet nodes (funder, hub, steward).
+# Safe to re-run: existing keys are kept; config.yml is regenerated from infra/fiber/config.template.yml.
 set -euo pipefail
 
 ROOT="${KEEPWOOD_ROOT:-/www/wwwroot/keepwood}"
@@ -8,8 +8,9 @@ FNN_VERSION="${FNN_VERSION:-v0.10.1}"
 CKB_RPC_URL="${CKB_RPC_URL:-https://testnet.ckbapp.dev/}"
 TEMPLATE="$ROOT/infra/fiber/config.template.yml"
 
-# name:rpc_port:p2p_port
-NODES="funder:8227:8228 hub:8237:8238 steward:8247:8248"
+# name:rpc_port:p2p_port. Override to prepare one more node, e.g. a cooperative's own node for the
+# "steward runs its own node" demo: FIBER_NODES="coop:8257:8258" scripts/fiber/setup.sh
+NODES="${FIBER_NODES:-funder:8227:8228 hub:8237:8238 steward:8247:8248}"
 
 mkdir -p "$ROOT/bin" "$ROOT/fiber"
 

@@ -8,8 +8,12 @@ Rules (ALGO_VERSION below; thresholds are in the bundle so anyone can re-check):
        loss pixel = forest in baseline (NDVI >= FOREST_NDVI) and NDVI dropped >= NDVI_DROP
        largest contiguous loss patch >= PATCH_HA_MIN or loss share >= LOSS_SHARE_MIN -> needs_review,
        else verified_intact
+     A Sentinel-2 pixel counts only if it has clean observations on at least MIN_OBS different dates
+     (tiles of one acquisition date are one observation), so single cloud-edge leftovers cannot flag loss.
   2. Not enough clean Sentinel-2 but Sentinel-1 in both periods: same rule on pixels whose median VH (dB)
-     dropped >= VH_DROP_DB vs baseline -> needs_review, else verified_intact_radar
+     dropped >= VH_DROP_DB vs baseline -> needs_review, else verified_intact_radar.
+     Radar is tested only inside forest: the baseline Sentinel-2 forest mask, or if the baseline is too cloudy,
+     a forest mask from the 12 months before the period (so rivers, ponds and tidal flats are left out).
   3. Otherwise -> cloud_gap
 """
 from __future__ import annotations
@@ -35,7 +39,7 @@ from shapely.geometry import mapping, shape
 
 from .stac_search import load_aoi, open_catalog
 
-ALGO_VERSION = "keepwood-v5"
+ALGO_VERSION = "keepwood-v6"
 # Calibrated 2026-12-08 on the control parcels in dry and rainy months (see docs/CONTROL_PARCELS.md).
 # v3 adds haze handling: v2 read thin cloud missed by SCL as forest loss (Tapajos Jan 2026: 217 ha false loss).
 FOREST_NDVI = 0.75
@@ -48,7 +52,10 @@ MIN_SCENE_CLEAN = 0.30     # skip scenes with less than 30% clean pixels over th
 HAZE_BLUE_MAX = 0.07       # B02 surface reflectance above this = thin cloud / haze (forest is ~0.01-0.03)
 SIEVE_PX = 25              # drop loss clusters smaller than 0.25 ha (scattered haze, not clearing)
 VH_DROP_DB = 3.0           # per-pixel drop of median VH backscatter vs baseline (v3 used a parcel-wide 1.5 dB)
-MAX_S2_ITEMS = 6
+MAX_S2_ITEMS = 12           # items read at most (overlapping tiles of one date count once)
+MAX_S2_DATES = 6            # distinct acquisition dates per composite
+MIN_OBS = 2                 # clean observations (dates) a pixel needs, when the composite has >= 2 dates
+FOREST_MASK_DAYS = 365      # look-back window for the radar forest mask when the baseline is cloudy
 MAX_AREA_KM2 = 120.0
 PIXEL_M = 10.0
 
@@ -144,10 +151,14 @@ def ndvi(nir, red):
 
 
 def s2_composite(catalog, geom, grid, start, end):
+    """Median NDVI over distinct dates. Returns (ndvi, items used, clean observation count per pixel)."""
     cands = items(catalog, "sentinel-2-l2a", geom, start, end, {"eo:cloud_cover": {"lt": 80}})
     cands.sort(key=lambda it: (it.properties.get("eo:cloud_cover", 100), it.id))
-    stack, used = [], []
+    by_date, used = {}, []
     for it in cands[:MAX_S2_ITEMS]:
+        day = it.properties["datetime"][:10]
+        if day not in by_date and len(by_date) >= MAX_S2_DATES:
+            continue
         scl = read(it.assets["SCL"].href, grid, Resampling.nearest, nodata=0)
         clean = np.isin(scl, S2_CLEAN_SCL) & ~dilate(np.isin(scl, S2_CLOUD_SCL), CLOUD_BUFFER_PX) & grid.inside
         if clean.sum() / grid.inside.sum() < MIN_SCENE_CLEAN:
@@ -158,15 +169,20 @@ def s2_composite(catalog, geom, grid, start, end):
         red = read(it.assets["B04"].href, grid, nodata=0) - off
         nir = read(it.assets["B08"].href, grid, nodata=0) - off
         v = np.where(clean, ndvi(nir, red), np.nan)
-        stack.append(v)
+        prev = by_date.get(day)
+        by_date[day] = v if prev is None else np.where(np.isfinite(prev), prev, v)  # tiles of one date: fill gaps
         used.append({"id": it.id, "datetime": it.properties["datetime"],
                      "cloud_cover": it.properties.get("eo:cloud_cover"),
                      "clean_share": round(float(clean.sum() / grid.inside.sum()), 4)})
-    if not stack:
-        return np.full((grid.height, grid.width), np.nan, "float32"), used
+    if not by_date:
+        return np.full((grid.height, grid.width), np.nan, "float32"), used, np.zeros((grid.height, grid.width), "int16")
+    stack = np.stack(list(by_date.values()))
+    nobs = np.isfinite(stack).sum(axis=0).astype("int16")
     with np.errstate(all="ignore"):
-        comp = np.nanmedian(np.stack(stack), axis=0)
-    return comp, used
+        comp = np.nanmedian(stack, axis=0)
+    need = MIN_OBS if len(by_date) >= MIN_OBS else 1
+    comp = np.where(nobs >= need, comp, np.nan)
+    return comp, used, nobs
 
 
 def landsat_composite(catalog, geom, grid, start, end):
@@ -273,8 +289,8 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     cat = open_catalog()
     n_inside = int(grid.inside.sum())
 
-    cur, cur_used = s2_composite(cat, geom, grid, period_start, period_end)
-    base, base_used = s2_composite(cat, geom, grid, baseline_start, baseline_end)
+    cur, cur_used, _ = s2_composite(cat, geom, grid, period_start, period_end)
+    base, base_used, _ = s2_composite(cat, geom, grid, baseline_start, baseline_end)
     cur_ok = np.isfinite(cur) & grid.inside
     base_ok = np.isfinite(base) & grid.inside
     both = cur_ok & base_ok
@@ -310,11 +326,22 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             status = "verified_intact"
             reason = f"Sentinel-2: {clean_share:.0%} clean pixels, no clearing patch (scattered change {s2['loss_ha']} ha)"
     else:
-        # Where the optical baseline shows forest, test only there; otherwise the whole parcel.
-        radar_mask = ((base >= FOREST_NDVI) & base_ok) if (base_ok.sum() / n_inside) >= MIN_CLEAN else grid.inside
+        # Test radar only inside forest: the optical baseline's forest, or if that is too cloudy, forest seen in
+        # the 12 months before the period. Water and tidal flats change backscatter with the water level.
+        mask_src = "baseline_sentinel2"
+        if (base_ok.sum() / n_inside) >= MIN_CLEAN:
+            radar_mask = (base >= FOREST_NDVI) & base_ok
+        else:
+            yr, _, _ = s2_composite(cat, geom, grid, period_start - timedelta(days=FOREST_MASK_DAYS), period_start)
+            yr_ok = np.isfinite(yr) & grid.inside
+            if yr_ok.sum() / n_inside >= MIN_CLEAN:
+                radar_mask, mask_src = (yr >= FOREST_NDVI) & yr_ok, f"sentinel2_{FOREST_MASK_DAYS}d_before_period"
+            else:
+                radar_mask, mask_src = grid.inside, "whole_parcel"
         vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end)
         vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end)
-        s1 = {"collection": "sentinel-1-rtc", "period_items": s1_cur, "baseline_items": s1_base}
+        s1 = {"collection": "sentinel-1-rtc", "period_items": s1_cur, "baseline_items": s1_base,
+              "forest_mask": mask_src}
         sources["sentinel1"] = s1
         if vh_cur is not None and vh_base is not None:
             d = vh_cur - vh_base
@@ -377,7 +404,8 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "thresholds": {"forest_ndvi": FOREST_NDVI, "ndvi_drop": NDVI_DROP, "min_clean": MIN_CLEAN,
                        "patch_ha_min": PATCH_HA_MIN, "loss_share_min": LOSS_SHARE_MIN,
                        "vh_drop_db": VH_DROP_DB, "pixel_m": PIXEL_M, "cloud_buffer_px": CLOUD_BUFFER_PX,
-                       "min_scene_clean": MIN_SCENE_CLEAN, "haze_blue_max": HAZE_BLUE_MAX, "sieve_px": SIEVE_PX},
+                       "min_scene_clean": MIN_SCENE_CLEAN, "haze_blue_max": HAZE_BLUE_MAX, "sieve_px": SIEVE_PX,
+                       "min_obs_dates": MIN_OBS, "max_s2_dates": MAX_S2_DATES, "forest_mask_days": FOREST_MASK_DAYS},
         "sources": sources,
         "carbon_estimate": carbon,
         "status": status,

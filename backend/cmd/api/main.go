@@ -47,7 +47,17 @@ func main() {
 
 	svc := service.New(st, worker.New(cfg.WorkerURL), anchorer,
 		fiber.New("funder", cfg.FunderRPC), fiber.New("hub", cfg.HubRPC), fiber.New("steward", cfg.StewardRPC))
+	if e, err := ckb.NewEscrow(cfg.CKBRPC, cfg.EscrowFunderKey, cfg.EscrowKey); err != nil {
+		slog.Warn("CKB escrow disabled", "err", err)
+	} else {
+		svc.Escrow, svc.EscrowPayout = e, cfg.EscrowPayout
+		if svc.EscrowPayout == "" {
+			svc.EscrowPayout = e.Funder.Address
+		}
+		slog.Info("escrow multisig", "address", e.Address, "funder", e.Funder.Address, "payout", svc.EscrowPayout)
+	}
 	go svc.Run(ctx)
+	svc.ResumeOwnNode(ctx)
 
 	srv := &http.Server{Addr: cfg.Addr, Handler: api.New(cfg, svc).Router(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

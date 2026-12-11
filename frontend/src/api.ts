@@ -99,7 +99,8 @@ export interface Analysis {
 }
 
 export type PeriodState =
-  | "created" | "invoice_created" | "funds_held" | "analyzing" | "analyzed" | "anchored" | "settled" | "refunded" | "failed";
+  | "created" | "awaiting_invoice" | "invoice_created" | "funds_held" | "analyzing" | "analyzed" | "anchored"
+  | "released" | "withheld" | "settled" | "refunded" | "failed";
 
 export interface PeriodEvent { id: number; ts: string; kind: string; detail: string }
 
@@ -111,6 +112,8 @@ export interface Period {
   asset: string;        // "CKB", "SUSD" or "RUSD"
   amount_base: number;  // base units (8 decimals for both)
   amount: number;       // display units of asset
+  steward_mode?: "keepwood" | "own_node";
+  steward_pubkey?: string;
   state: PeriodState;
   payment_hash: string;
   invoice: string;
@@ -131,8 +134,46 @@ export interface Status {
   fiber: NodeStatus[];
   assets?: AssetInfo[];
   anchor?: { address: string; balance_ckb?: number };
+  escrow?: { multisig: string; funder: string; payout: string; keepwood_pubkey: string; script: string };
   worker_ok: boolean;
   explorer_tx: string;
+}
+
+export interface Escrow {
+  id: string;
+  parcel_id: string;
+  months: number;
+  released: number;
+  remaining: number;
+  tranche_ckb: number;
+  total_ckb: number;
+  balance_ckb: number;
+  deadline: string;
+  deadline_block: number;
+  multisig_address: string;
+  funder_address: string;
+  payout_to: string;
+  fund_tx: string;
+  cell_tx: string;
+  state: "funding" | "active" | "empty" | "refunded" | "failed";
+  has_refund_tx: boolean;
+  error?: string;
+  events?: PeriodEvent[];
+}
+
+/** One page of a list, newest first. */
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** An API without paging returns the whole list, oldest first: page it here, newest first. */
+function asPage<T extends { period_start: string; created_at: string }>(r: Page<T> | T[], limit: number, offset: number): Page<T> {
+  if (!Array.isArray(r)) return r;
+  const all = [...r].sort((a, b) => b.period_start.localeCompare(a.period_start) || b.created_at.localeCompare(a.created_at));
+  return { items: all.slice(offset, offset + limit), total: all.length, limit, offset };
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -165,9 +206,18 @@ export const api = {
     req<Analysis>(`/api/parcels/${parcelId}/analyses`, { method: "POST", body: JSON.stringify({ start, end, anchor }) }),
   anchor: (id: string) => req<Analysis>(`/api/analyses/${id}/anchor`, { method: "POST" }),
   periods: (parcelId: string) => req<Period[]>(`/api/parcels/${parcelId}/periods`),
+  periodsPage: (parcelId: string, limit: number, offset = 0) =>
+    req<Page<Period> | Period[]>(`/api/parcels/${parcelId}/periods?limit=${limit}&offset=${offset}`).then((r) => asPage(r, limit, offset)),
+  analysesPage: (parcelId: string, limit: number, offset = 0) =>
+    req<Page<Analysis> | Analysis[]>(`/api/parcels/${parcelId}/analyses?limit=${limit}&offset=${offset}`).then((r) => asPage(r, limit, offset)),
   period: (id: string) => req<Period>(`/api/periods/${id}`),
+  stats: () => req<Stats>("/api/stats"),
   runPeriod: (parcelId: string, start: string, end: string, asset: string, amount: number) =>
     req<Period>(`/api/parcels/${parcelId}/periods`, { method: "POST", body: JSON.stringify({ start, end, asset, amount }) }),
+  escrows: (parcelId: string) => req<Escrow[]>(`/api/parcels/${parcelId}/escrows`),
+  escrow: (id: string) => req<Escrow>(`/api/escrows/${id}`),
+  refundEscrow: (id: string) => req<{ tx: string }>(`/api/escrows/${id}/refund`, { method: "POST" }),
+  refundTxUrl: (id: string) => `${API_URL}/api/escrows/${id}/refund-tx`,
   bundleBytes: async (id: string) => {
     const r = await fetch(`${API_URL}/api/analyses/${id}/bundle`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -184,15 +234,46 @@ export const RESULT_LABEL: Record<string, string> = {
 
 export const STATE_LABEL: Record<PeriodState, string> = {
   created: "Created",
+  awaiting_invoice: "Waiting for steward invoice",
   invoice_created: "Invoice issued",
   funds_held: "Funds held",
   analyzing: "Analyzing",
   analyzed: "Analyzed",
   anchored: "Anchored",
+  released: "Preimage released",
+  withheld: "Preimage withheld",
   settled: "Paid to steward",
   refunded: "Refunded to funder",
   failed: "Failed",
 };
+
+/** Readable text for an unknown key: "awaiting_invoice" → "Awaiting invoice", "ChannelReady" → "Channel ready". */
+export function humanize(key: string) {
+  const t = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().toLowerCase();
+  return t ? t[0].toUpperCase() + t.slice(1) : key;
+}
+
+/** Labels for event kinds in period and escrow logs. */
+export const EVENT_LABEL: Record<string, string> = {
+  ...STATE_LABEL,
+  created: "Period created",
+  awaiting_invoice: "Waiting for steward invoice",
+  hold_invoice: "Hold invoice",
+  invoice_created: "Invoice issued",
+  analysis_started: "Analysis started",
+  analysis_done: "Analysis done",
+  preimage_released: "Preimage released",
+  preimage_withheld: "Preimage withheld",
+  release_failed: "Release failed",
+  escrow_created: "Escrow created",
+  escrow_funded: "Escrow funded",
+  escrow_failed: "Escrow failed",
+  escrow_tranche: "Tranche released",
+  tranche_released: "Tranche released",
+  refund_presigned: "Refund tx pre-signed",
+};
+export const eventLabel = (kind: string) => EVENT_LABEL[kind] ?? humanize(kind);
+export const stateLabel = (s: string) => (STATE_LABEL as Record<string, string>)[s] ?? humanize(s);
 
 export const isBusyPeriod = (s: PeriodState) => !["settled", "refunded", "failed"].includes(s);
 export const isBusyAnalysis = (a: Analysis) => a.job === "queued" || a.job === "running";
@@ -201,4 +282,41 @@ export function stacItemUrl(collection: string, id: string) {
   return `https://planetarycomputer.microsoft.com/api/stac/v1/collections/${collection}/items/${id}`;
 }
 
+/** "Can Gio mangroves, Vietnam (intact control)" -> { title, country, role } */
+export function parcelLabel(name: string) {
+  const [head, role = ""] = name.split(" (");
+  const i = head.lastIndexOf(", ");
+  return { title: i > 0 ? head.slice(0, i) : head, country: i > 0 ? head.slice(i + 2) : "", role: role.replace(")", "") };
+}
+
 export const short = (h: string, n = 8) => (h && h.length > 2 * n + 2 ? `${h.slice(0, n + 2)}…${h.slice(-n)}` : h);
+
+// ---------------------------------------------------------------- impact stats (GET /api/stats)
+
+export interface Latency { n: number; median_s: number; p90_s: number; min_s: number; max_s: number }
+export interface MonthRow { month: string; paid: number; refunded_loss: number; refunded_cloud: number; failed: number; in_progress: number }
+export interface MatrixCell {
+  month: string; period_id: string; state: PeriodState; result?: string; source?: "optical" | "radar" | "none";
+  loss_ha?: number; amount: number; asset: string;
+}
+export interface MatrixRow { parcel_id: string; name: string; kind: string; area_ha: number; forest_ha?: number; stock_tco2e?: number; cells: (MatrixCell | null)[] }
+export interface AnchorRow {
+  analysis_id: string; parcel_id: string; parcel_name: string; period_start: string; period_end: string;
+  result: string; bundle_sha256: string; anchor_tx: string; explorer_tx: string; at: string;
+}
+export interface Stats {
+  generated_at: string;
+  parcels: { total: number; preset: number; user: number; area_ha: number; forest_ha: number };
+  periods: { total: number; paid: number; refunded_loss: number; refunded_cloud: number; failed: number; in_progress: number; own_node: number };
+  paid_out: { asset: string; amount: number }[];
+  refunded: { asset: string; amount: number }[];
+  sources: { optical: number; radar: number; none: number };
+  analyses: { done: number; anchored: number };
+  carbon: { stock_tco2e: number; emitted_tco2e: number };
+  latency: { release: Latency; lock: Latency };
+  escrow: { count: number; active: number; locked_ckb: number; released_ckb: number; tranches: number; months: number };
+  months: string[] | null;
+  monthly: MonthRow[] | null;
+  matrix: MatrixRow[] | null;
+  anchors: AnchorRow[] | null;
+}

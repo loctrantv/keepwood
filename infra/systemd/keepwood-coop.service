@@ -1,0 +1,16 @@
+[Unit]
+Description=Keepwood demo: a cooperative steward running its own Fiber node (fnn coop)
+After=keepwood-fnn@coop.service keepwood-api.service
+Wants=keepwood-fnn@coop.service
+
+[Service]
+Type=simple
+User=loctrantv
+WorkingDirectory=/www/wwwroot/keepwood
+Environment=COOP_RPC=http://127.0.0.1:8257 KEEPWOOD_API=http://127.0.0.1:8790
+ExecStart=/usr/bin/python3 scripts/fiber/coop_steward.py run
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

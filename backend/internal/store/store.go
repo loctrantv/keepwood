@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS analyses_parcel ON analyses(parcel_id, period_start);
 CREATE TABLE IF NOT EXISTS periods (
   id TEXT PRIMARY KEY, parcel_id TEXT NOT NULL REFERENCES parcels(id),
   period_start TEXT NOT NULL, period_end TEXT NOT NULL, amount_shannon INTEGER NOT NULL, asset TEXT NOT NULL DEFAULT 'CKB',
+  steward_mode TEXT NOT NULL DEFAULT 'keepwood', steward_pubkey TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL, payment_hash TEXT NOT NULL DEFAULT '', preimage TEXT NOT NULL DEFAULT '',
   invoice TEXT NOT NULL DEFAULT '', analysis_id TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -54,7 +55,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // single writer
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + escrowSchema); err != nil {
 		return nil, fmt.Errorf("schema: %w", err)
 	}
 	if err := migrate(db); err != nil {
@@ -65,13 +66,22 @@ func Open(path string) (*Store, error) {
 
 // migrate adds columns introduced after the first schema, so an existing database keeps working.
 func migrate(db *sql.DB) error {
-	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('periods') WHERE name='asset'`).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		_, err := db.Exec(`ALTER TABLE periods ADD COLUMN asset TEXT NOT NULL DEFAULT 'CKB'`)
-		return err
+	for _, c := range []struct{ table, col, ddl string }{
+		{"periods", "asset", `TEXT NOT NULL DEFAULT 'CKB'`},
+		{"periods", "steward_mode", `TEXT NOT NULL DEFAULT 'keepwood'`},
+		{"periods", "steward_pubkey", `TEXT NOT NULL DEFAULT ''`},
+		{"escrows", "deadline_block", `INTEGER NOT NULL DEFAULT 0`},
+	} {
+		var n int
+		q := `SELECT count(*) FROM pragma_table_info('` + c.table + `') WHERE name=?`
+		if err := db.QueryRow(q, c.col).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.col + ` ` + c.ddl); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -84,7 +94,8 @@ func NewID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b)
 }
 
-func now() string { return time.Now().UTC().Format(time.RFC3339) }
+// now is UTC with milliseconds, fixed width so strings still sort in time order.
+func now() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
 // ---- parcels
 
@@ -224,8 +235,9 @@ func (s *Store) FailStale(ctx context.Context) error {
 		WHERE job IN ('queued','running')`, now()); err != nil {
 		return err
 	}
+	// Periods waiting on the steward's own node survive a restart (the service resumes watching them).
 	_, err := s.db.ExecContext(ctx, `UPDATE periods SET error='interrupted by restart', updated_at=?
-		WHERE state NOT IN ('settled','refunded','failed') AND error=''`, now())
+		WHERE state NOT IN ('settled','refunded','failed','awaiting_invoice','released','withheld') AND error=''`, now())
 	return err
 }
 
@@ -236,23 +248,26 @@ type Period struct {
 	ParcelID    string `json:"parcel_id"`
 	PeriodStart string `json:"period_start"`
 	PeriodEnd   string `json:"period_end"`
-	Asset       string `json:"asset"`       // CKB or a UDT symbol such as RUSD
-	Amount      int64  `json:"amount_base"` // in the asset's base units (column amount_shannon predates UDT support)
-	State       string `json:"state"`
-	PaymentHash string `json:"payment_hash"`
-	Preimage    string `json:"-"`
-	Invoice     string `json:"invoice"`
-	AnalysisID  string `json:"analysis_id"`
-	Error       string `json:"error,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	Asset       string `json:"asset"`        // CKB or a UDT symbol such as RUSD
+	Amount      int64  `json:"amount_base"`  // in the asset's base units (column amount_shannon predates UDT support)
+	StewardMode string `json:"steward_mode"` // keepwood (Keepwood runs the steward node) | own_node
+	// own_node: the only Fiber node allowed to issue this period's invoice
+	StewardPubkey string `json:"steward_pubkey,omitempty"`
+	State         string `json:"state"`
+	PaymentHash   string `json:"payment_hash"`
+	Preimage      string `json:"-"`
+	Invoice       string `json:"invoice"`
+	AnalysisID    string `json:"analysis_id"`
+	Error         string `json:"error,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
-const periodCols = `id,parcel_id,period_start,period_end,asset,amount_shannon,state,payment_hash,preimage,invoice,analysis_id,error,created_at,updated_at`
+const periodCols = `id,parcel_id,period_start,period_end,asset,amount_shannon,steward_mode,steward_pubkey,state,payment_hash,preimage,invoice,analysis_id,error,created_at,updated_at`
 
 func scanPeriod(r interface{ Scan(...any) error }) (*Period, error) {
 	var p Period
-	err := r.Scan(&p.ID, &p.ParcelID, &p.PeriodStart, &p.PeriodEnd, &p.Asset, &p.Amount, &p.State, &p.PaymentHash,
+	err := r.Scan(&p.ID, &p.ParcelID, &p.PeriodStart, &p.PeriodEnd, &p.Asset, &p.Amount, &p.StewardMode, &p.StewardPubkey, &p.State, &p.PaymentHash,
 		&p.Preimage, &p.Invoice, &p.AnalysisID, &p.Error, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -262,8 +277,8 @@ func scanPeriod(r interface{ Scan(...any) error }) (*Period, error) {
 
 func (s *Store) CreatePeriod(ctx context.Context, p *Period) error {
 	p.CreatedAt, p.UpdatedAt = now(), now()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO periods(`+periodCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.ParcelID, p.PeriodStart, p.PeriodEnd, p.Asset, p.Amount, p.State, p.PaymentHash, p.Preimage,
+	_, err := s.db.ExecContext(ctx, `INSERT INTO periods(`+periodCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ParcelID, p.PeriodStart, p.PeriodEnd, p.Asset, p.Amount, p.StewardMode, p.StewardPubkey, p.State, p.PaymentHash, p.Preimage,
 		p.Invoice, p.AnalysisID, p.Error, p.CreatedAt, p.UpdatedAt)
 	return err
 }
@@ -328,6 +343,70 @@ func (s *Store) ListEvents(ctx context.Context, periodID string) ([]*Event, erro
 			return nil, err
 		}
 		out = append(out, &e)
+	}
+	return out, rows.Err()
+}
+
+// ---- paging
+
+// Page is one page of a list, newest first.
+type Page[T any] struct {
+	Items  []T `json:"items"`
+	Total  int `json:"total"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
+}
+
+func (s *Store) count(ctx context.Context, q string, args ...any) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+// PagePeriods lists a parcel's periods newest first (by period start); parcelID "" pages all periods by creation time.
+func (s *Store) PagePeriods(ctx context.Context, parcelID string, limit, offset int) (*Page[*Period], error) {
+	where, order, args := "", "created_at DESC", []any{}
+	if parcelID != "" {
+		where, order, args = " WHERE parcel_id=?", "period_start DESC, created_at DESC", []any{parcelID}
+	}
+	total, err := s.count(ctx, `SELECT COUNT(*) FROM periods`+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+periodCols+` FROM periods`+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, limit, offset)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := &Page[*Period]{Items: []*Period{}, Total: total, Limit: limit, Offset: offset}
+	for rows.Next() {
+		p, err := scanPeriod(rows)
+		if err != nil {
+			return nil, err
+		}
+		out.Items = append(out.Items, p)
+	}
+	return out, rows.Err()
+}
+
+// PageAnalyses lists a parcel's analyses newest first (by period start).
+func (s *Store) PageAnalyses(ctx context.Context, parcelID string, limit, offset int) (*Page[*Analysis], error) {
+	total, err := s.count(ctx, `SELECT COUNT(*) FROM analyses WHERE parcel_id=?`, parcelID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+analysisCols+` FROM analyses WHERE parcel_id=? ORDER BY period_start DESC, created_at DESC LIMIT ? OFFSET ?`, parcelID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := &Page[*Analysis]{Items: []*Analysis{}, Total: total, Limit: limit, Offset: offset}
+	for rows.Next() {
+		a, err := scanAnalysis(rows)
+		if err != nil {
+			return nil, err
+		}
+		out.Items = append(out.Items, a)
 	}
 	return out, rows.Err()
 }

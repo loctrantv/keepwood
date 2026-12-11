@@ -1,12 +1,20 @@
 # Khu kiểm chứng và hiệu chỉnh thuật toán
 
-Ba khu được seed vào DB mỗi lần API khởi động (`backend/internal/presets`). Người dùng có thể vẽ thêm khu trên giao diện (`POST /api/parcels`, tối đa 12.000 ha) và phân tích kỳ bất kỳ từ 2018.
+Bốn khu được seed vào DB mỗi lần API khởi động (`backend/internal/presets`). Người dùng có thể vẽ thêm khu trên giao diện (`POST /api/parcels`, tối đa 12.000 ha) và phân tích kỳ bất kỳ từ 2018.
 
 | ID | Vị trí | Diện tích | Ranh giới gốc | Kỳ vọng |
 |---|---|---|---|---|
 | `can-gio-mangrove` | Khu dự trữ sinh quyển rừng ngập mặn Cần Giờ, TP.HCM | 6.384 ha | OSM relation 15678007 (7.972 ha) | Còn rừng |
-| `xuan-thuy-mangrove` | Vườn quốc gia Xuân Thủy (khu Ramsar), đồng bằng sông Hồng | 1.191 ha | OSM relation 7128004 (6.974 ha) | Còn rừng |
-| `altamira-loss` | Altamira, Pará, Brazil | 1.172 ha | Khung quanh cảnh báo INPE DETER 26204 (`DESMATAMENTO_CR`, 3,28 km², 05/08/2026) | Cần xem lại từ giữa 2026 |
+| `u-minh-thuong-peat` | Vườn quốc gia U Minh Thượng, rừng tràm trên đất than bùn, bao quanh bởi kênh và ruộng lúa (đồng bằng sông Cửu Long) | 7.995 ha | OSM relation 7138178 (7.987 ha) | Còn rừng |
+| `leuweung-sancang` | Khu bảo tồn Leuweung Sancang, rừng vùng thấp ven biển, Garut, Tây Java, Indonesia | 2.161 ha | OSM relation 21862705 (3.654 ha, gồm cả phần biển) | Còn rừng |
+| `altamira-loss` | Altamira, Pará, Brazil | 884 ha | Polygon cảnh báo INPE DETER 26215 nới 450 m, làm mượt (`DESMATAMENTO_CR`, 3,28 km², 05/08/2026) | Cần xem lại từ giữa 2026 |
+
+Chọn khu (11/12/2026): ưu tiên Việt Nam và Indonesia, ranh giới tách biệt rõ trên bản đồ, nhỏ hơn 12.000 ha.
+- U Minh Thượng: khối rừng tách biệt giữa ruộng lúa, rừng trên than bùn có nguy cơ cháy. Thử v6: tháng 1/2026 sạch 100%, xác minh còn rừng; tháng 3 và 9 xác minh bằng radar. Điểm yếu: rừng tràm có NDVI thấp, chỉ khoảng 1.000–2.000 ha vượt ngưỡng 0,75 nên phần lớn khu chưa được kiểm.
+- Leuweung Sancang: rừng vùng thấp, ít bị ảnh hưởng địa hình. Thử v6: tháng 7/2026 sạch 100%, tháng 1 xác minh bằng radar.
+- Không chọn Gunung Merbabu (núi lửa, 5.687 ha): tháng 1/2026 không có ảnh quang học, radar trên sườn dốc báo nhầm 253 ha.
+- Không chọn Sebangau, Keo Seima, Tesso Nilo: rộng hơn 12.000 ha, phải cắt bằng khung vuông.
+- Xuân Thủy (dải rừng hẹp, khó nhìn) đã bỏ; ranh giới vẫn lưu ở `worker/samples/xuan-thuy-preset.geojson`.
 
 Cách vẽ ranh giới (`worker/tools/forest_outline.py`):
 1. Lấy ranh giới khu bảo tồn từ OpenStreetMap qua Nominatim.
@@ -28,7 +36,7 @@ Cách vẽ ranh giới (`worker/tools/forest_outline.py`):
 
 Nhận xét:
 - Altamira đúng như kỳ vọng. Từ tháng 6, diện tích mất tăng dần, khớp với cảnh báo DETER ngày 05/08. Tháng 12 không còn mảng mới, vì rừng đã bị chặt từ trước so với baseline.
-- Cần Giờ bị gắn cờ 4/12 kỳ, đều vào mùa mưa và mùa triều cường (tháng 9–12):
+- Cần Giờ bị gắn cờ 3/12 kỳ, đều vào mùa mưa và mùa triều cường (tháng 9–12):
   - Tháng 9: kỳ gốc không có ảnh quang học, nên radar so cả khu.
   - Tháng 10: cả hai kỳ chỉ có cảnh sạch 20–69%; có 48 mảng nhỏ, giống viền mây sót.
   - Tháng 12: mảng lớn nhất 5,04 ha, sát ngưỡng.
@@ -45,7 +53,21 @@ Khu `tapajos-intact` (ô vuông trong FLONA Tapajós) dùng để hiệu chỉnh
 
 Kết quả chỉ để tham khảo, chưa được xác thực bằng dữ liệu thực địa tại khu vực khảo sát.
 
-## Thuật toán hiện tại: `keepwood-v5` (09/12/2026)
+## Thay đổi trong `keepwood-v6` (11/12/2026)
+
+v6 giữ nguyên mọi ngưỡng của v5, chỉ đổi cách ghép ảnh và vùng so radar:
+- Các tile cùng một ngày chụp được gộp thành một lần quan sát (trước đây mỗi tile tính là một cảnh). Ghép tối đa 6 ngày (`MAX_S2_DATES`), đọc tối đa 12 item.
+- Khi kỳ có từ 2 ngày ảnh trở lên, mỗi pixel cần ít nhất 2 ngày sạch (`MIN_OBS`). Một cảnh ngập triều hoặc mây mỏng sót không tự tạo ra mất rừng được.
+- Radar chỉ so trong vùng rừng đã biết (`s1.forest_mask` trong bundle): rừng Sentinel‑2 của kỳ gốc nếu kỳ gốc sạch ≥ 60%; nếu không, rừng thấy được trong 365 ngày trước kỳ (`FOREST_MASK_DAYS`); nếu vẫn không có thì cả khu.
+
+Thử trên các kỳ bị gắn cờ ở v5:
+- Cần Giờ tháng 9, 10 và 12: chuyển sang `verified_intact_radar`.
+- Xuân Thủy tháng 11: vẫn `needs_review` (mảng 6,88 ha).
+- Altamira tháng 6: vẫn `needs_review` (mảng 6,97 ha). Tháng 11: `needs_review` bằng radar (67,5 ha).
+
+Bộ tài liệu cho người làm viễn thám rà soát ngưỡng: [THRESHOLD_REVIEW.md](THRESHOLD_REVIEW.md).
+
+## Thuật toán `keepwood-v5` (09/12/2026, nền của v6)
 
 Mỗi kỳ được so với cùng khoảng ngày năm trước, trên lưới 10 m.
 
@@ -72,6 +94,7 @@ Mỗi kỳ được so với cùng khoảng ngày năm trước, trên lưới 1
 | ndvi‑3 | Nới mask mây, ngưỡng mây mỏng B02, lọc đốm nhỏ | Tapajós tháng 1 còn 3,6 ha. Nhưng **Altamira tháng 11 (mây) vẫn được trả tiền**, vì radar so trung vị cả khu nên chỉ giảm 1,2 dB |
 | v4 | Radar theo pixel. Luật mảng liền ≥ 3 ha | Altamira tháng 11 bị radar bắt 265 ha. Tapajós tháng 4 (6 ha rải rác, mảng lớn nhất 2,2 ha) được trả đúng. Nhưng Tapajós tháng 1 có một mảng 3,56 ha nên vẫn bị cờ |
 | v5 | Ngưỡng mảng 5 ha | Tapajós tháng 1 được trả. Altamira tháng 6 (mảng 8 ha) vẫn bị cờ |
+| v6 | Gộp tile cùng ngày, mỗi pixel cần 2 ngày sạch, radar chỉ so trong vùng rừng đã biết | Cần Giờ tháng 9, 10, 12 hết báo nhầm. Altamira và Xuân Thủy tháng 11 vẫn bị cờ |
 
 Các trường hợp dùng để hiệu chỉnh (bảng diện tích theo từng cấu hình nằm trong script calibration):
 - Tapajós: tháng 1, 3, 4, 6/2026, các tháng mùa mưa và mây;
