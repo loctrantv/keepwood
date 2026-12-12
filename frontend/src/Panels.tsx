@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  API_URL, Analysis, AssetInfo, Escrow, Page, Parcel, Period, PeriodState, RESULT_LABEL, Status, api, eventLabel, humanize, stateLabel, isBusyAnalysis, isBusyPeriod,
+  API_URL, Analysis, AssetInfo, Layers, Escrow, Page, Parcel, Period, PeriodState, RESULT_LABEL, Status, api, eventLabel, humanize, stateLabel, isBusyAnalysis, isBusyPeriod,
   parcelLabel, stacItemUrl,
 } from "./api";
 import {
@@ -557,7 +557,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
 export function AnalysisDetail({ id, onAnalysis, layers }: {
   id: string;
   onAnalysis: (a: Analysis | null) => void;
-  layers: { ndvi: boolean; loss: boolean; set: (k: "ndvi" | "loss", v: boolean) => void };
+  layers: Layers;
 }) {
   const toast = useToast();
   const [a, setA] = useState<Analysis | null>(null);
@@ -598,7 +598,7 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
         <>
           <div className="grid-2">
             <Stat label="Clean pixels" value={pct(s2.clean_share)} />
-            <Stat label="Forest (baseline)" value={fmtHa(s2.baseline_forest_ha)} />
+            <Stat label="Forest (baseline)" value={fmtHa(s2.baseline_forest_ha)} sub={b?.prior_loss?.ha ? `${fmtHa(b.prior_loss.ha)} lost earlier left out` : undefined} />
             {s1?.loss_ha != null
               ? <Stat label="Forest loss (radar)" value={fmtHa(s1.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s1.largest_patch_ha ?? 0)}`} />
               : <Stat label="Forest loss" value={fmtHa(s2.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s2.largest_patch_ha ?? 0)}`} />}
@@ -608,6 +608,7 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
             <div className="stack-sm">
               <Switch checked={layers.loss} onChange={(v) => layers.set("loss", v)} label={<span className="row gap"><span className="swatch" /> Loss pixels</span>} description="Pixels that crossed the loss threshold" />
               <Switch checked={layers.ndvi} onChange={(v) => layers.set("ndvi", v)} label="NDVI layer" description="Vegetation index of the period composite" />
+              <Switch checked={layers.prior} onChange={(v) => layers.set("prior", v)} label={<span className="row gap"><span className="swatch swatch--prior" /> Lost earlier</span>} description="Confirmed in earlier months; stays out of the forest, regrowth is not counted back" />
             </div>
           </Card>
         </>

@@ -19,7 +19,11 @@ export interface Overlay {
   bounds: [number, number, number, number];
   ndvi_png: string | null;
   loss_png: string | null;
+  prior_png?: string | null; // keepwood-v7: loss confirmed in earlier periods
 }
+
+export type LayerKey = "ndvi" | "loss" | "prior";
+export type Layers = Record<LayerKey, boolean> & { set: (k: LayerKey, v: boolean) => void };
 
 export interface S2Source {
   collection: string;
@@ -75,6 +79,7 @@ export interface Bundle {
     emitted_tco2e: number | null;
     note: string;
   };
+  prior_loss?: { ha: number; periods: string[]; mask_sha256: string | null; rule: string };
   status: Result;
   reason: string;
 }
@@ -95,7 +100,7 @@ export interface Analysis {
   updated_at: string;
   overlay?: Overlay;
   bundle?: Bundle;
-  summary?: { loss_ha: number | null; clean_share: number | null; baseline_forest_ha: number | null; vh_change_db?: number; stock_tco2e?: number; emitted_tco2e?: number };
+  summary?: { loss_ha: number | null; clean_share: number | null; baseline_forest_ha: number | null; vh_change_db?: number; stock_tco2e?: number; emitted_tco2e?: number; prior_loss_ha?: number };
 }
 
 export type PeriodState =

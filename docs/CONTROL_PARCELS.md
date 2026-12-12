@@ -7,7 +7,7 @@ Bốn khu được seed vào DB mỗi lần API khởi động (`backend/interna
 | `can-gio-mangrove` | Khu dự trữ sinh quyển rừng ngập mặn Cần Giờ, TP.HCM | 6.384 ha | OSM relation 15678007 (7.972 ha) | Còn rừng |
 | `u-minh-thuong-peat` | Vườn quốc gia U Minh Thượng, rừng tràm trên đất than bùn, bao quanh bởi kênh và ruộng lúa (đồng bằng sông Cửu Long) | 7.995 ha | OSM relation 7138178 (7.987 ha) | Còn rừng |
 | `leuweung-sancang` | Khu bảo tồn Leuweung Sancang, rừng vùng thấp ven biển, Garut, Tây Java, Indonesia | 2.161 ha | OSM relation 21862705 (3.654 ha, gồm cả phần biển) | Còn rừng |
-| `altamira-loss` | Altamira, Pará, Brazil | 884 ha | Polygon cảnh báo INPE DETER 26215 nới 450 m, làm mượt (`DESMATAMENTO_CR`, 3,28 km², 05/08/2026) | Cần xem lại từ giữa 2026 |
+| `altamira-loss` | Altamira, Pará, Brazil | 889 ha | Polygon cảnh báo INPE DETER 26215 nới 450 m, làm mượt (`DESMATAMENTO_CR`, 3,28 km², 05/08/2026) | Cần xem lại từ giữa 2026 |
 
 Chọn khu (11/12/2026): ưu tiên Việt Nam và Indonesia, ranh giới tách biệt rõ trên bản đồ, nhỏ hơn 12.000 ha.
 - U Minh Thượng: khối rừng tách biệt giữa ruộng lúa, rừng trên than bùn có nguy cơ cháy. Thử v6: tháng 1/2026 sạch 100%, xác minh còn rừng; tháng 3 và 9 xác minh bằng radar. Điểm yếu: rừng tràm có NDVI thấp, chỉ khoảng 1.000–2.000 ha vượt ngưỡng 0,75 nên phần lớn khu chưa được kiểm.
@@ -53,6 +53,32 @@ Khu `tapajos-intact` (ô vuông trong FLONA Tapajós) dùng để hiệu chỉnh
 
 Kết quả chỉ để tham khảo, chưa được xác thực bằng dữ liệu thực địa tại khu vực khảo sát.
 
+## Thay đổi trong `keepwood-v7` (12/12/2026)
+
+v7 giữ nguyên mọi ngưỡng của v6, thêm bộ nhớ mất rừng theo từng khu (`worker/app/loss_history.py`):
+- Mỗi kỳ lưu mặt nạ mất rừng mới của kỳ đó (`data/loss/<khu>-<hash ranh giới>/`).
+- Pixel được xác nhận mất khi kỳ đó bị `needs_review` (đã hoàn tiền), hoặc khi bị phát hiện ở 2 kỳ cách nhau tối đa 100 ngày (`CONFIRM_GAP_DAYS`).
+- Pixel đã mất bị loại khỏi rừng gốc và khỏi mặt nạ radar ở mọi kỳ sau. Cỏ, cây vụ mọc xanh lại không được tính là rừng.
+- Phần đã mất được dựng lại từ các kỳ kết thúc trước ngày bắt đầu kỳ đang xét, nên thứ tự chạy không đổi kết quả. Bundle ghi `prior_loss` (ha, các kỳ đã dùng, hash mặt nạ).
+
+Altamira chạy lại toàn năm 2026 (889 ha):
+
+| Tháng | v6 | v7: mất mới | v7: đã mất trước đó | v7 kết quả |
+|---|---|---|---|---|
+| 1–4 | Trả (radar) | 0 | 0 | Trả (radar) |
+| 5 | Trả, 6,04 ha rải rác | 6,04 | 0 | Trả |
+| 6 | Hoàn, 18,89 ha | 18,89 | 0 | Hoàn |
+| 7 | Hoàn, 54,49 ha | 44,5 | 18,89 | Hoàn |
+| 8 | Hoàn, 146,54 ha | 102,34 | 63,39 | Hoàn |
+| 9 | Hoàn, 347,19 ha | 225,76 | 165,73 | Hoàn |
+| 10 | Hoàn, 17,9 ha | 6,88 | 391,49 | Hoàn (xem dưới) |
+| 11 | Hoàn, 46,35 ha (radar) | 2,16 (radar) | 398,37 | Trả (radar) |
+| 1–10/12 | Trả (radar) | 2,38 (radar) | 398,37 | Trả (radar) |
+
+Tổng mất rừng xác nhận 398 ha (cảnh báo DETER 26215: 328 ha). Ở v6 cùng vụ chặt bị tính lại mỗi tháng, tổng cộng dồn trong bảng là 631 ha.
+
+Còn yếu: tháng 10 ảnh kỳ này sạch 63% nhưng kỳ gốc (10/2025) chỉ sạch 13%, nên chỉ so được 79 ha; 6,88 ha thay đổi rải rác (mảng lớn nhất 0,99 ha) thành 14% và vượt ngưỡng 2%. Luật quang học mới chỉ kiểm độ sạch của kỳ hiện tại, chưa kiểm phần so được của kỳ gốc.
+
 ## Thay đổi trong `keepwood-v6` (11/12/2026)
 
 v6 giữ nguyên mọi ngưỡng của v5, chỉ đổi cách ghép ảnh và vùng so radar:
@@ -95,6 +121,7 @@ Mỗi kỳ được so với cùng khoảng ngày năm trước, trên lưới 1
 | v4 | Radar theo pixel. Luật mảng liền ≥ 3 ha | Altamira tháng 11 bị radar bắt 265 ha. Tapajós tháng 4 (6 ha rải rác, mảng lớn nhất 2,2 ha) được trả đúng. Nhưng Tapajós tháng 1 có một mảng 3,56 ha nên vẫn bị cờ |
 | v5 | Ngưỡng mảng 5 ha | Tapajós tháng 1 được trả. Altamira tháng 6 (mảng 8 ha) vẫn bị cờ |
 | v6 | Gộp tile cùng ngày, mỗi pixel cần 2 ngày sạch, radar chỉ so trong vùng rừng đã biết | Cần Giờ tháng 9, 10, 12 hết báo nhầm. Altamira và Xuân Thủy tháng 11 vẫn bị cờ |
+| v7 | Bộ nhớ mất rừng: pixel đã mất bị loại khỏi rừng ở các kỳ sau, không tính hồi phục | Altamira: một vụ chặt chỉ hoàn tiền một lần (398 ha thay vì cộng dồn 631 ha); tháng 11 được trả vì không có mất mới |
 
 Các trường hợp dùng để hiệu chỉnh (bảng diện tích theo từng cấu hình nằm trong script calibration):
 - Tapajós: tháng 1, 3, 4, 6/2026, các tháng mùa mưa và mây;

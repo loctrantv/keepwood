@@ -11,6 +11,7 @@ interface Props {
   overlay: Overlay | null;
   showNdvi: boolean;
   showLoss: boolean;
+  showPrior: boolean;
   drawing: boolean;
   draftPoints: [number, number][];
   onSelect: (id: string) => void;
@@ -129,9 +130,11 @@ export default function MapView(p: Props) {
     m.on("load", () => {
       m.addSource("parcels", { type: "geojson", data: EMPTY });
       m.addSource("ndvi", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
+      m.addSource("prior", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
       m.addSource("loss", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
       m.addSource("draft", { type: "geojson", data: EMPTY });
       m.addLayer({ id: "ndvi", type: "raster", source: "ndvi", paint: { "raster-opacity": 0.6, "raster-resampling": "nearest" } });
+      m.addLayer({ id: "prior", type: "raster", source: "prior", paint: { "raster-opacity": 0.85, "raster-resampling": "nearest" } });
       m.addLayer({ id: "loss", type: "raster", source: "loss", paint: { "raster-opacity": 0.95, "raster-resampling": "nearest" } });
       m.addLayer({
         id: "parcel-fill", type: "fill", source: "parcels",
@@ -166,7 +169,7 @@ export default function MapView(p: Props) {
   function sync() {
     const m = map.current;
     if (!m || !ready.current) return;
-    const { parcels, selectedId, resultByParcel, overlay, showNdvi, showLoss, drawing, draftPoints } = cb.current;
+    const { parcels, selectedId, resultByParcel, overlay, showNdvi, showLoss, showPrior, drawing, draftPoints } = cb.current;
     const color = (id: string, kind: string) => resultColor(resultByParcel[id], kind);
     (m.getSource("parcels") as GeoJSONSource).setData({
       type: "FeatureCollection",
@@ -210,12 +213,13 @@ export default function MapView(p: Props) {
     }
     for (const [id, v] of markers.current) if (!seen.has(id)) { v.marker.remove(); markers.current.delete(id); }
 
-    const setImg = (id: "ndvi" | "loss", url: string | null | undefined, on: boolean) => {
+    const setImg = (id: "ndvi" | "loss" | "prior", url: string | null | undefined, on: boolean) => {
       const src = m.getSource(id) as ImageSource;
       if (url && on && overlay) src.updateImage({ url, coordinates: corners(overlay.bounds) });
       m.setLayoutProperty(id, "visibility", url && on && overlay ? "visible" : "none");
     };
     setImg("ndvi", overlay?.ndvi_png, showNdvi);
+    setImg("prior", overlay?.prior_png, showPrior);
     setImg("loss", overlay?.loss_png, showLoss);
     const pts = draftPoints;
     const feats: GeoJSON.Feature[] = pts.map((c) => ({ type: "Feature", geometry: { type: "Point", coordinates: c }, properties: {} }));
@@ -225,7 +229,7 @@ export default function MapView(p: Props) {
     m.getCanvas().style.cursor = drawing ? "crosshair" : "";
   }
 
-  useEffect(sync, [p.parcels, p.selectedId, p.resultByParcel, p.overlay, p.showNdvi, p.showLoss, p.drawing, p.draftPoints]);
+  useEffect(sync, [p.parcels, p.selectedId, p.resultByParcel, p.overlay, p.showNdvi, p.showLoss, p.showPrior, p.drawing, p.draftPoints]);
 
   // Fly to the selected parcel.
   useEffect(() => {
@@ -233,7 +237,7 @@ export default function MapView(p: Props) {
     const sel = p.parcels.find((x) => x.id === p.selectedId);
     if (!m || !sel) return;
     const b = bboxOf(sel.geometry);
-    m.fitBounds([[b[0], b[1]], [b[2], b[3]]] as LngLatBoundsLike, { padding: 80, duration: 1200, maxZoom: 14.5 });
+    m.fitBounds([[b[0], b[1]], [b[2], b[3]]] as LngLatBoundsLike, { padding: { top: 70, bottom: 170, left: 60, right: 60 }, duration: 1200, maxZoom: 14.5 });
   }, [p.selectedId, p.parcels]);
 
   return <div ref={el} className="map" />;

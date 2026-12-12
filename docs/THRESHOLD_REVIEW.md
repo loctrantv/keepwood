@@ -1,6 +1,6 @@
 # Keepwood forest check: threshold review pack
 
-For remote-sensing practitioners reviewing the `keepwood-v6` decision rule. Each monthly period ends in one of three results, and the result moves money:
+For remote-sensing practitioners reviewing the `keepwood-v7` decision rule. Each monthly period ends in one of three results, and the result moves money:
 
 - `verified_intact` / `verified_intact_radar`: the steward is paid.
 - `needs_review`: the payment is refunded to the funder.
@@ -34,12 +34,14 @@ Code: `worker/app/analyze.py`. Every result also ships an Evidence Bundle (canon
 | `SIEVE_PX` | 25 (0.25 ha) | Removes salt-and-pepper haze residue | - |
 | `MIN_OBS` | 2 dates | One flooded or hazy date cannot fake a loss alone (added in v6 after Can Gio false flags) | Does this hide real loss in months with only 2-3 clean dates? |
 | `VH_DROP_DB` | 3 dB | v3 used a parcel-wide 1.5 dB and flagged intact forest; per-pixel 3 dB matched the Altamira clearing | Tide and soil-moisture effects on VH over mangroves? VV/VH ratio instead? |
+| `CONFIRM_GAP_DAYS` | 100 | v7 loss memory: scattered loss below the decision rule becomes permanent only if flagged again within this gap; loss in a refunded period is permanent at once | Is "never count regrowth back" right for a payment contract, or should canopy recovery (NDVI and VH back for 12+ months) restore payable area? |
 | `FOREST_MASK_DAYS` | 365 | Keeps radar off mudflats and ponds when the baseline month was cloudy | - |
 
 ## Known weak spots
 
 - Mangroves: tide and flooding lower both NDVI and VH. Under v5 Can Gio was flagged in Sep, Oct and Dec 2026 (wet season, likely false). v6 verifies all three by radar; the method still has no tide filter.
 - Baseline cloud: when the same month last year was cloudy, the comparison falls back to radar or to a wider forest mask.
+- Loss memory is per boundary: a changed polygon starts a fresh history. A false `needs_review` removes those pixels from the forest for good, until the history is reset.
 - Degradation (selective logging, fire scars under canopy) is not detected; the rule only sees canopy removal.
 - No field validation yet. Boundaries are approximate (OSM, trimmed to dry-season NDVI >= 0.70).
 

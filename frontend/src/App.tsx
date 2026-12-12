@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapView from "./MapView";
 import Notice, { NOTICE_KEY } from "./Notice";
 import StatsPage from "./Stats";
+import MapTimeline from "./MapTimeline";
 import { Analysis, Parcel, Status, api, parcelLabel } from "./api";
 import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail, resultTone } from "./Panels";
 import {
@@ -36,7 +37,7 @@ export default function App() {
   }, []);
   const [history, setHistory] = useState<View[]>([]);
   const [overlayAnalysis, setOverlayAnalysis] = useState<Analysis | null>(null);
-  const [layers, setLayers] = useState({ ndvi: false, loss: true });
+  const [layers, setLayers] = useState({ ndvi: false, loss: true, prior: true });
   const [results, setResults] = useState<Record<string, string>>({});
   const [drawing, setDrawing] = useState(false);
   const [draft, setDraft] = useState<[number, number][]>([]);
@@ -83,7 +84,8 @@ export default function App() {
   const selectedId = view.kind === "parcel" ? view.id : view.kind === "analysis" || view.kind === "period" ? view.parcelId : null;
   const selected = parcels.find((p) => p.id === selectedId) ?? null;
 
-  useEffect(() => { if (view.kind !== "analysis" && view.kind !== "period") setOverlayAnalysis(null); }, [view]);
+  // Overlays: the timeline drives them on a parcel view, the evidence views on analysis/period; nothing elsewhere.
+  useEffect(() => { if (view.kind === "intro" || view.kind === "network") setOverlayAnalysis(null); }, [view]);
   const onResult = useCallback((id: string, r: string) => setResults((x) => (x[id] === r ? x : { ...x, [id]: r })), []);
 
   const presets = useMemo(() => parcels.filter((p) => p.kind === "preset"), [parcels]);
@@ -202,11 +204,16 @@ export default function App() {
           overlay={overlayAnalysis?.overlay ?? null}
           showNdvi={layers.ndvi}
           showLoss={layers.loss}
+          showPrior={layers.prior}
           drawing={drawing}
           draftPoints={draft}
           onSelect={(id) => go({ kind: "parcel", id })}
           onDraftPoint={(pt) => setDraft((d) => [...d, pt])}
         />
+        {view.kind === "parcel" && selected && !drawing && (
+          <MapTimeline key={selected.id} parcelId={selected.id} onSelect={setOverlayAnalysis}
+            layers={{ ...layers, set: (k, v) => setLayers((l) => ({ ...l, [k]: v })) }} />
+        )}
         <div className={`mapchip ${drawing ? "is-drawing" : ""}`}>
           {drawing ? <><Icon name="pen" size={13} /> Drawing mode · click to add corners</>
             : <><Icon name="satellite" size={13} /> Esri World Imagery · parcels colored by last result</>}

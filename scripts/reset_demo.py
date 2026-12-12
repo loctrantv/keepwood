@@ -3,8 +3,11 @@
 Escrow cells still live on chain are listed first: close them with `ckbtool escrow-close` or keep their refund tx.
 Stop or restart keepwood-api first so no job is running; its next start seeds the current presets again.
 Parcels drawn by users are kept. Anchors already on CKB are not affected.
-With --parcel <id>, only that parcel's periods, events and analyses are deleted; escrows and parcels are kept."""
+With --parcel <id>, only that parcel's periods, events and analyses are deleted; escrows and parcels are kept.
+The worker's cumulative loss history (data/loss) of the same parcels is deleted too, so re-runs start clean."""
+import glob
 import json
+import shutil
 import sqlite3
 import sys
 import urllib.request
@@ -39,6 +42,9 @@ if ONLY:
     for t in ("periods", "analyses"):
         print(t, "deleted", db.execute(f"delete from {t} where parcel_id = ?", ARGS).rowcount)
     db.commit()
+    for d in glob.glob(f"{ROOT}/data/loss/{ONLY}-*"):
+        shutil.rmtree(d)
+        print("loss history deleted", d)
     sys.exit(0)
 for eid, state, cell, idx, cap in db.execute("select id, state, cell_tx, cell_index, cell_capacity from escrows").fetchall():
     if state == "active":
@@ -47,3 +53,6 @@ for t in ("events", "periods", "analyses", "escrows"):
     print(t, "deleted", db.execute(f"delete from {t}").rowcount)
 print("preset parcels deleted", db.execute("delete from parcels where kind='preset'").rowcount)
 db.commit()
+for d in glob.glob(f"{ROOT}/data/loss/*-*"):
+    shutil.rmtree(d)
+    print("loss history deleted", d)

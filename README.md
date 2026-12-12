@@ -33,12 +33,13 @@ A Fiber hold lasts at most 14 days, so a funder who commits for many months lock
 - For every escrow cell both keys pre-sign a refund to the funder whose input carries an absolute block-number `since` (the block expected at the deadline). The chain rejects it before that block and accepts it after, so the funder can recover unused budget without Keepwood, and cannot pull it back early. (The standard multisig lock only accepts a block-number `since` here; a timestamp `since` fails with script error -23.)
 - Months that fail verification release nothing; their tranche returns to the funder at the deadline.
 
-## Forest check (keepwood-v6)
+## Forest check (keepwood-v7)
 
 - Sentinel-2 L2A median NDVI on a 10 m grid, against the same dates one year earlier. Cloud and shadow masked by SCL with a 3 px buffer, thin haze masked by blue reflectance.
 - Tiles from the same day count as one observation; a pixel needs 2 clean dates when 2 or more exist, so a single cloudy or flooded scene cannot fake a loss.
 - Loss pixel: baseline NDVI >= 0.75 and a drop >= 0.20. Needs review if one patch >= 5 ha or loss >= 2% of baseline forest.
 - If Sentinel-2 is under 60% clean: Sentinel-1 RTC, per-pixel VH drop >= 3 dB, same patch rule. Radar is compared only inside known forest: the baseline Sentinel-2 forest, or if the baseline was cloudy, the forest seen in the previous 365 days.
+- Loss memory (v7): pixels confirmed lost in earlier periods (a refunded period, or flagged in two periods at most 100 days apart) stay out of the forest for every later period. One clearing is refunded once, and greening after it (pasture, crops) is never counted back as forest. Each bundle lists the earlier periods used and a hash of that mask; the map shows it as the LOST layer.
 - Landsat 2015 as long-term history. Carbon estimate: 708.3 tCO2e/ha (IPCC 2006 Tier 1, tropical rain forest).
 
 Calibration notes and control parcels: [docs/CONTROL_PARCELS.md](docs/CONTROL_PARCELS.md).
@@ -50,7 +51,7 @@ Calibration notes and control parcels: [docs/CONTROL_PARCELS.md](docs/CONTROL_PA
 | Can Gio mangroves, Vietnam | OSM biosphere reserve, trimmed to dry-season forest (6,384 ha) | Verified intact |
 | U Minh Thuong peat forest, Vietnam | OSM national park, melaleuca forest on peat ringed by canals and rice fields (7,995 ha) | Verified intact |
 | Leuweung Sancang, Indonesia | OSM nature reserve, lowland coastal forest in West Java, sea part removed (2,161 ha) | Verified intact |
-| Altamira clearing, Brazil | INPE DETER alert 26215 polygon buffered 450 m and smoothed (884 ha) | Needs review from mid 2026 |
+| Altamira clearing, Brazil | INPE DETER alert 26215 polygon buffered 450 m and smoothed (889 ha) | Needs review from mid 2026 |
 
 Users can also draw their own parcel (up to 12,000 ha) and analyze any period from 2018.
 

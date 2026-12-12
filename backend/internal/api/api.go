@@ -310,6 +310,7 @@ type summary struct {
 	VHChangeDB       *float64 `json:"vh_change_db,omitempty"`
 	StockTCO2e       *float64 `json:"stock_tco2e,omitempty"`
 	EmittedTCO2e     *float64 `json:"emitted_tco2e,omitempty"`
+	PriorLossHa      *float64 `json:"prior_loss_ha,omitempty"` // keepwood-v7: loss confirmed in earlier periods
 }
 
 func summarize(bundle string) *summary {
@@ -325,6 +326,9 @@ func summarize(bundle string) *summary {
 				VHChangeDB *float64 `json:"vh_change_db"`
 			} `json:"sentinel1"`
 		} `json:"sources"`
+		PriorLoss *struct {
+			Ha *float64 `json:"ha"`
+		} `json:"prior_loss"`
 		Carbon *struct {
 			StockTCO2e   *float64 `json:"stock_tco2e"`
 			EmittedTCO2e *float64 `json:"emitted_tco2e"`
@@ -341,6 +345,9 @@ func summarize(bundle string) *summary {
 		if b.Sources.Sentinel1.LossHa != nil {
 			out.LossHa = b.Sources.Sentinel1.LossHa
 		}
+	}
+	if b.PriorLoss != nil && b.PriorLoss.Ha != nil && *b.PriorLoss.Ha > 0 {
+		out.PriorLossHa = b.PriorLoss.Ha
 	}
 	if b.Carbon != nil {
 		out.StockTCO2e, out.EmittedTCO2e = b.Carbon.StockTCO2e, b.Carbon.EmittedTCO2e

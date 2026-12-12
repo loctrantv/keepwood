@@ -15,6 +15,9 @@ Rules (ALGO_VERSION below; thresholds are in the bundle so anyone can re-check):
      Radar is tested only inside forest: the baseline Sentinel-2 forest mask, or if the baseline is too cloudy,
      a forest mask from the 12 months before the period (so rivers, ponds and tidal flats are left out).
   3. Otherwise -> cloud_gap
+  v7: loss is judged against the forest that is still standing. Pixels confirmed lost in earlier periods
+     (see loss_history.py) are left out of the baseline forest and the radar mask, so one clearing is acted
+     on once, and greening after a clearing (pasture, crops) is never counted back as forest.
 """
 from __future__ import annotations
 
@@ -37,9 +40,10 @@ from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
 from shapely.geometry import mapping, shape
 
+from . import loss_history
 from .stac_search import load_aoi, open_catalog
 
-ALGO_VERSION = "keepwood-v6"
+ALGO_VERSION = "keepwood-v7"
 # Calibrated 2026-12-08 on the control parcels in dry and rainy months (see docs/CONTROL_PARCELS.md).
 # v3 adds haze handling: v2 read thin cloud missed by SCL as forest loss (Tapajos Jan 2026: 217 ha false loss).
 FOREST_NDVI = 0.75
@@ -262,6 +266,11 @@ def png(arr: np.ndarray, kind: str) -> str:
         rgba[..., 1] = (60 + 140 * v).astype("uint8")
         rgba[..., 2] = (40 * (1 - v)).astype("uint8")
         rgba[..., 3] = np.where(np.isfinite(arr), 200, 0)
+    elif kind == "prior":  # loss confirmed in earlier periods
+        rgba[arr, 0] = 205
+        rgba[arr, 1] = 210
+        rgba[arr, 2] = 222
+        rgba[arr, 3] = 150
     else:  # loss mask
         rgba[arr, 0] = 230
         rgba[arr, 1] = 40
@@ -288,13 +297,17 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     grid = make_grid(geom)
     cat = open_catalog()
     n_inside = int(grid.inside.sum())
+    aoi_sha = hashlib.sha256(canonical(mapping(geom))).hexdigest()
+    prior, prior_info = loss_history.prior(parcel_id, aoi_sha, period_start, (grid.height, grid.width))
+    prior &= grid.inside
+    prior_info["ha"] = round(float(prior.sum() * grid.pixel_ha), 2)
 
     cur, cur_used, _ = s2_composite(cat, geom, grid, period_start, period_end)
     base, base_used, _ = s2_composite(cat, geom, grid, baseline_start, baseline_end)
     cur_ok = np.isfinite(cur) & grid.inside
     base_ok = np.isfinite(base) & grid.inside
     both = cur_ok & base_ok
-    forest_base = both & (base >= FOREST_NDVI)
+    forest_base = both & (base >= FOREST_NDVI) & ~prior
     loss = clean_loss(forest_base & ((base - cur) >= NDVI_DROP))
     s2_patches = patches_ha(loss, grid)
     clean_share = round(float(cur_ok.sum() / n_inside), 4)
@@ -320,7 +333,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     if clean_share >= MIN_CLEAN and forest_base.sum() > 0:
         if s2["largest_patch_ha"] >= PATCH_HA_MIN or s2["loss_share"] >= LOSS_SHARE_MIN:
             status = "needs_review"
-            reason = (f"Sentinel-2: {s2['loss_ha']} ha of baseline forest lost NDVI >= {NDVI_DROP} "
+            reason = (f"Sentinel-2: {s2['loss_ha']} ha of standing forest newly lost NDVI >= {NDVI_DROP} "
                       f"(largest patch {s2['largest_patch_ha']} ha)")
         else:
             status = "verified_intact"
@@ -338,6 +351,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
                 radar_mask, mask_src = (yr >= FOREST_NDVI) & yr_ok, f"sentinel2_{FOREST_MASK_DAYS}d_before_period"
             else:
                 radar_mask, mask_src = grid.inside, "whole_parcel"
+        radar_mask = radar_mask & ~prior
         vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end)
         vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end)
         s1 = {"collection": "sentinel-1-rtc", "period_items": s1_cur, "baseline_items": s1_base,
@@ -360,7 +374,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             })
             loss = rloss  # overlay shows the radar loss pixels
             if s1["largest_patch_ha"] >= PATCH_HA_MIN or s1["loss_share"] >= LOSS_SHARE_MIN:
-                status, reason = "needs_review", (f"Sentinel-1: {s1['loss_ha']} ha with VH drop >= {VH_DROP_DB} dB "
+                status, reason = "needs_review", (f"Sentinel-1: {s1['loss_ha']} ha of standing forest with VH drop >= {VH_DROP_DB} dB "
                                                   f"(largest patch {s1['largest_patch_ha']} ha)")
             else:
                 status, reason = "verified_intact_radar", \
@@ -392,11 +406,14 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     if lost == 0.0 and s2["loss_ha"]:
         carbon["note"] += f" {s2['loss_ha']} ha of NDVI change was below the detection thresholds and is not counted."
 
+    if prior_info["ha"]:
+        reason += f"; {prior_info['ha']} ha lost in earlier periods left out"
+
     bundle = {
         "schema": "keepwood.evidence/1",
         "algo_version": ALGO_VERSION,
         "parcel_id": parcel_id,
-        "aoi_sha256": hashlib.sha256(canonical(mapping(geom))).hexdigest(),
+        "aoi_sha256": aoi_sha,
         "aoi_area_ha": round(km2 * 100, 2),
         "period": {"start": period_start.isoformat(), "end": period_end.isoformat()},
         "baseline": {"start": baseline_start.isoformat(), "end": baseline_end.isoformat()},
@@ -405,13 +422,17 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
                        "patch_ha_min": PATCH_HA_MIN, "loss_share_min": LOSS_SHARE_MIN,
                        "vh_drop_db": VH_DROP_DB, "pixel_m": PIXEL_M, "cloud_buffer_px": CLOUD_BUFFER_PX,
                        "min_scene_clean": MIN_SCENE_CLEAN, "haze_blue_max": HAZE_BLUE_MAX, "sieve_px": SIEVE_PX,
-                       "min_obs_dates": MIN_OBS, "max_s2_dates": MAX_S2_DATES, "forest_mask_days": FOREST_MASK_DAYS},
+                       "min_obs_dates": MIN_OBS, "max_s2_dates": MAX_S2_DATES, "forest_mask_days": FOREST_MASK_DAYS,
+                       "confirm_gap_days": loss_history.CONFIRM_GAP_DAYS},
+        "prior_loss": prior_info,
         "sources": sources,
         "carbon_estimate": carbon,
         "status": status,
         "reason": reason,
     }
     digest = hashlib.sha256(canonical(bundle)).hexdigest()
+    if parcel_id and status != "cloud_gap":
+        loss_history.save(parcel_id, aoi_sha, period_start, period_end, loss & grid.inside, status == "needs_review")
     return {
         "bundle": bundle,
         "bundle_sha256": digest,
@@ -419,6 +440,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             "bounds": list(grid.bounds),
             "ndvi_png": png(np.where(grid.inside, cur, np.nan), "ndvi") if cur_ok.any() else None,
             "loss_png": png(loss, "loss") if loss.any() else None,
+            "prior_png": png(prior, "prior") if prior.any() else None,
         },
     }
 
