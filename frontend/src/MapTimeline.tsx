@@ -70,7 +70,7 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
 
   if (!items) return null;
   if (!items.length) {
-    return <div className="mt mt--empty"><Icon name="satellite" size={14} /> No analyzed months yet: run a payout or “Analyze only” to build the timeline.</div>;
+    return <div className="mt mt--empty"><Icon name="satellite" size={14} /> No analyzed months yet: run a payout period or “Analyze only” to build the timeline.</div>;
   }
   const go = (i: number) => { setPlaying(false); setIdx(Math.max(0, Math.min(items.length - 1, i))); };
 
@@ -120,8 +120,8 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
         {(() => {
           const o = shown && shown.id === cur?.id ? shown.overlay : undefined;
           const note = !o ? "" : layers.ndvi && !o.ndvi_png ? "No NDVI: radar or cloud month"
-            : layers.loss && !o.loss_png && !(layers.prior && cur?.summary?.prior_loss_ha) ? "No new loss pixels this month"
-            : cur?.summary?.prior_loss_ha ? `${cur.summary.prior_loss_ha} ha lost earlier, left out` : "";
+            : layers.loss && !o.loss_png && !(layers.prior && cur?.summary?.prior_loss_ha) ? "No new forest loss this month"
+            : cur?.summary?.prior_loss_ha ? `${cur.summary.prior_loss_ha} ha of earlier loss excluded` : "";
           return <div className="mt__note" title={note || undefined}>{note || "\u00a0"}</div>;
         })()}
       </div>

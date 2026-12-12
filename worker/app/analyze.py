@@ -333,11 +333,12 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     if clean_share >= MIN_CLEAN and forest_base.sum() > 0:
         if s2["largest_patch_ha"] >= PATCH_HA_MIN or s2["loss_share"] >= LOSS_SHARE_MIN:
             status = "needs_review"
-            reason = (f"Sentinel-2: {s2['loss_ha']} ha of standing forest newly lost NDVI >= {NDVI_DROP} "
-                      f"(largest patch {s2['largest_patch_ha']} ha)")
+            reason = (f"Sentinel-2: {s2['loss_ha']} ha of new forest loss (NDVI drop >= {NDVI_DROP}), "
+                      f"largest patch {s2['largest_patch_ha']} ha")
         else:
             status = "verified_intact"
-            reason = f"Sentinel-2: {clean_share:.0%} clean pixels, no clearing patch (scattered change {s2['loss_ha']} ha)"
+            reason = (f"Sentinel-2: {clean_share:.0%} cloud-free, no new forest loss above the thresholds "
+                      f"(scattered change {s2['loss_ha']} ha)")
     else:
         # Test radar only inside forest: the optical baseline's forest, or if that is too cloudy, forest seen in
         # the 12 months before the period. Water and tidal flats change backscatter with the water level.
@@ -374,13 +375,13 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             })
             loss = rloss  # overlay shows the radar loss pixels
             if s1["largest_patch_ha"] >= PATCH_HA_MIN or s1["loss_share"] >= LOSS_SHARE_MIN:
-                status, reason = "needs_review", (f"Sentinel-1: {s1['loss_ha']} ha of standing forest with VH drop >= {VH_DROP_DB} dB "
-                                                  f"(largest patch {s1['largest_patch_ha']} ha)")
+                status, reason = "needs_review", (f"Sentinel-1: {s1['loss_ha']} ha of new forest loss (VH drop >= {VH_DROP_DB} dB), "
+                                                  f"largest patch {s1['largest_patch_ha']} ha")
             else:
                 status, reason = "verified_intact_radar", \
-                    f"Sentinel-2 only {clean_share:.0%} clean; Sentinel-1 shows no clearing patch"
+                    f"Sentinel-2 only {clean_share:.0%} cloud-free; Sentinel-1 shows no new forest loss above the thresholds"
         else:
-            status, reason = "cloud_gap", f"Sentinel-2 only {clean_share:.0%} clean and no Sentinel-1 pair"
+            status, reason = "cloud_gap", f"Sentinel-2 only {clean_share:.0%} cloud-free and no Sentinel-1 pair"
 
     if history_year:
         hist, hist_used = landsat_composite(cat, geom, grid, date(history_year, 6, 1), date(history_year, 9, 30))
@@ -407,7 +408,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         carbon["note"] += f" {s2['loss_ha']} ha of NDVI change was below the detection thresholds and is not counted."
 
     if prior_info["ha"]:
-        reason += f"; {prior_info['ha']} ha lost in earlier periods left out"
+        reason += f"; {prior_info['ha']} ha of earlier loss excluded"
 
     bundle = {
         "schema": "keepwood.evidence/1",

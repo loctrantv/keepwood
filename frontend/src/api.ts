@@ -318,7 +318,7 @@ export interface Stats {
   sources: { optical: number; radar: number; none: number };
   analyses: { done: number; anchored: number };
   carbon: { stock_tco2e: number; emitted_tco2e: number };
-  latency: { release: Latency; lock: Latency };
+  latency: { release: Latency; refund?: Latency; lock: Latency };
   escrow: { count: number; active: number; locked_ckb: number; released_ckb: number; tranches: number; months: number };
   months: string[] | null;
   monthly: MonthRow[] | null;

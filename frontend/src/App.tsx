@@ -280,7 +280,7 @@ function ParcelItem({ p, active, result, onClick }: { p: Parcel; active: boolean
 const FLOW: { icon: "lock" | "satellite" | "hash" | "zap"; title: string; text: string }[] = [
   { icon: "lock", title: "Lock", text: "The funder's payment is held in a Fiber hold invoice. Keepwood never holds the money, only the release key." },
   { icon: "satellite", title: "Check", text: "Sentinel-2 NDVI against the same season last year, Sentinel-1 radar when it is cloudy, Landsat history." },
-  { icon: "hash", title: "Prove", text: "The Evidence Bundle hash is written to CKB before any money moves." },
+  { icon: "hash", title: "Prove", text: "The Evidence Bundle hash is anchored on CKB before any money moves." },
   { icon: "zap", title: "Pay or refund", text: "Verified: release the key and the steward is paid in seconds. Otherwise the funder is refunded at once." },
 ];
 

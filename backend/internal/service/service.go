@@ -248,7 +248,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		s.refund(ctx, per, "analysis failed: "+err.Error())
 		return
 	}
-	s.set(ctx, per, "analyzed", "analysis_done", fmt.Sprintf("%s: %s (bundle sha256 %s)", a.Result, a.Reason, a.BundleSHA256))
+	s.set(ctx, per, "analyzed", "analysis_done", fmt.Sprintf("%s: %s (bundle sha256 %s)", ResultLabel(a.Result), a.Reason, a.BundleSHA256))
 
 	// 4. Anchor the bundle hash on CKB before money moves, so the decision is publicly checkable.
 	if err := s.anchorAnalysis(ctx, a); err != nil {
@@ -261,10 +261,10 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	if own {
 		if Verified(a.Result) {
 			s.set(ctx, per, "released", "preimage_released",
-				"preimage published to the steward node; it settles the invoice itself and receives "+amt)
+				"preimage published to the steward-run node; it settles the invoice itself and receives "+amt)
 		} else {
-			s.set(ctx, per, "withheld", "preimage_withheld", a.Result+": "+a.Reason+
-				". Preimage withheld: the steward cannot claim, the funder's payment returns when the invoice is cancelled or expires")
+			s.set(ctx, per, "withheld", "preimage_withheld", ResultLabel(a.Result)+": "+a.Reason+
+				". Preimage withheld: the steward cannot claim the payout; the funder is refunded when the invoice is cancelled or expires")
 		}
 		s.watchOwnNode(per)
 		return
@@ -278,13 +278,28 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		s.set(ctx, per, "settled", "settled", "preimage released, steward received "+amt)
 		return
 	}
-	s.refund(ctx, per, a.Result+": "+a.Reason)
+	s.refund(ctx, per, ResultLabel(a.Result)+": "+a.Reason)
+}
+
+// ResultLabel is the result as the app shows it (see docs/GLOSSARY.md).
+func ResultLabel(r string) string {
+	switch r {
+	case "verified_intact":
+		return "Verified Intact"
+	case "verified_intact_radar":
+		return "Verified Intact (radar)"
+	case "needs_review":
+		return "Needs Review"
+	case "cloud_gap":
+		return "Cloud Gap"
+	}
+	return r
 }
 
 func (s *Service) refund(ctx context.Context, per *store.Period, why string) {
 	if per.StewardMode == ModeOwnNode { // Keepwood cannot cancel the steward's invoice: withhold the preimage
 		s.set(ctx, per, "withheld", "preimage_withheld", why+
-			". Preimage withheld: the funder's payment returns when the invoice is cancelled or expires")
+			". Preimage withheld: the funder is refunded when the invoice is cancelled or expires")
 		s.watchOwnNode(per)
 		return
 	}

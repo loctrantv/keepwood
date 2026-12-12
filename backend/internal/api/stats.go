@@ -103,8 +103,10 @@ type stats struct {
 		EmittedTCO2e float64 `json:"emitted_tco2e"` // flagged periods only
 	} `json:"carbon"`
 	Latency struct {
-		// anchored → settled/refunded: how long the Fiber release or refund takes once evidence is on CKB
+		// anchored → settled, paid periods only: how long the Fiber release takes once evidence is on CKB
 		Release latency `json:"release"`
+		// anchored → refunded: how long a refund takes once evidence is on CKB
+		Refund latency `json:"refund"`
 		// funds_held → settled/refunded: payment locked until it lands, including the satellite check
 		Lock latency `json:"lock"`
 	} `json:"latency"`
@@ -248,7 +250,7 @@ func (a *API) buildStats(ctx context.Context) (*stats, error) {
 	}
 
 	paid, refunded := map[string]float64{}, map[string]float64{}
-	var release, lock []float64
+	var release, refund, lock []float64
 	for _, p := range periods {
 		s.Periods.Total++
 		if p.StewardMode == "own_node" {
@@ -304,18 +306,21 @@ func (a *API) buildStats(ctx context.Context) (*stats, error) {
 		}
 		if t := times[p.ID]; t != nil {
 			end := t["settled"]
-			if end == "" {
-				end = t["refunded"]
-			}
-			if d := secondsBetween(t["anchored"], end); d >= 0 {
-				release = append(release, d)
+			if end != "" {
+				if d := secondsBetween(t["anchored"], end); d >= 0 {
+					release = append(release, d)
+				}
+			} else if end = t["refunded"]; end != "" {
+				if d := secondsBetween(t["anchored"], end); d >= 0 {
+					refund = append(refund, d)
+				}
 			}
 			if d := secondsBetween(t["funds_held"], end); d >= 0 {
 				lock = append(lock, d)
 			}
 		}
 	}
-	s.Latency.Release, s.Latency.Lock = summarizeLatency(release), summarizeLatency(lock)
+	s.Latency.Release, s.Latency.Refund, s.Latency.Lock = summarizeLatency(release), summarizeLatency(refund), summarizeLatency(lock)
 	s.PaidOut, s.Refunded = amounts(paid), amounts(refunded)
 
 	for _, pc := range parcels { // keep the sidebar order: presets first

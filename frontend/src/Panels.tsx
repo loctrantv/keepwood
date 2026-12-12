@@ -408,7 +408,7 @@ export function Timeline({ periods, onOpen }: { periods: Period[]; onOpen: (id: 
         const i = rows.findIndex((p) => p.id === h.id);
         const sm = h.analysis?.summary;
         const facts = [`loss ${loss(h) ?? "–"} ha`,
-          sm?.clean_share != null && `${Math.round(sm.clean_share * 100)}% clean`,
+          sm?.clean_share != null && `${Math.round(sm.clean_share * 100)}% cloud-free`,
           sm?.vh_change_db != null && `VH ${sm.vh_change_db} dB`].filter(Boolean).join(" · ");
         const pos = (i + 0.5) / rows.length;
         return (
@@ -451,7 +451,7 @@ const STEPS: { state: PeriodState; label: string; sub: string; icon: IconName }[
   { state: "invoice_created", label: "Hold invoice", sub: "Steward node issues an invoice locked to Keepwood's hash", icon: "file" },
   { state: "funds_held", label: "Funds held", sub: "Funder pays via the hub; money is locked in the route", icon: "lock" },
   { state: "analyzed", label: "Satellite check", sub: "Sentinel-2 / Sentinel-1 / Landsat → Evidence Bundle", icon: "satellite" },
-  { state: "anchored", label: "Anchored on CKB", sub: "Bundle hash written to CKB testnet", icon: "hash" },
+  { state: "anchored", label: "Anchored on CKB", sub: "Bundle hash anchored on CKB testnet", icon: "hash" },
 ];
 const ORDER: PeriodState[] = ["created", "awaiting_invoice", "invoice_created", "funds_held", "analyzing", "analyzed", "anchored", "released", "withheld", "settled", "refunded"];
 
@@ -483,7 +483,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
   return (
     <div className="panel-body">
       <Head eyebrow={`Payout period · ${fmtAmt(p)}`} title={range(p.period_start, p.period_end)}
-        badge={<><StateBadge state={p.state} />{own && <Badge tone="neutral" icon="network">Steward's own node</Badge>}</>} />
+        badge={<><StateBadge state={p.state} />{own && <Badge tone="neutral" icon="network">Steward-run node</Badge>}</>} />
 
       <Card title="Settlement flow" icon="activity">
         <ol className="steps">
@@ -528,7 +528,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
         <Alert tone={p.state === "withheld" ? "warning" : p.state === "settled" || p.state === "released" ? "success" : "info"} title="Steward runs its own Fiber node">
           {p.state === "awaiting_invoice" ? "Waiting for the steward's node to issue a hold invoice for this payment hash."
             : p.state === "released" ? "Verified: Keepwood published the preimage. The steward's node settles the invoice itself."
-            : p.state === "withheld" ? "Not verified: Keepwood keeps the preimage secret. The steward's node cannot claim; the funder's payment returns."
+            : p.state === "withheld" ? "Not verified: Keepwood withholds the preimage. The steward's node cannot claim the payout; the funder is refunded."
             : p.state === "settled" ? "The steward's node settled the invoice with the published preimage. Keepwood never held the steward's funds."
             : "Only the node with the registered key can issue this period's invoice; Keepwood checks payee, amount and asset before paying."}
         </Alert>
@@ -537,7 +537,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
       <Card title="Payment" icon="coins">
         <KV items={[
           ["Amount", <span className="mono">{fmtAmt(p)}</span>],
-          ["Route", <>funder → hub → {own ? "steward's own node" : "steward"} <span className="muted">· {p.asset === "CKB" ? "CKB channels" : `${p.asset} channels`}</span></>],
+          ["Route", <>funder → hub → {own ? "steward-run node" : "steward"} <span className="muted">· {p.asset === "CKB" ? "CKB channels" : `${p.asset} channels`}</span></>],
           own && p.steward_pubkey ? ["Steward node", <Hash value={p.steward_pubkey} n={8} />] : null,
           ["Payment hash", <Hash value={p.payment_hash} n={8} />],
           ["Preimage", p.preimage ? <Hash value={p.preimage} n={8} /> : <span className="muted">{p.state === "withheld" ? "Withheld (not verified)" : "Secret until release"}</span>],
@@ -597,8 +597,8 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
       {s2 && (
         <>
           <div className="grid-2">
-            <Stat label="Clean pixels" value={pct(s2.clean_share)} />
-            <Stat label="Forest (baseline)" value={fmtHa(s2.baseline_forest_ha)} sub={b?.prior_loss?.ha ? `${fmtHa(b.prior_loss.ha)} lost earlier left out` : undefined} />
+            <Stat label="Cloud-free pixels" value={pct(s2.clean_share)} />
+            <Stat label="Forest (baseline)" value={fmtHa(s2.baseline_forest_ha)} sub={b?.prior_loss?.ha ? `${fmtHa(b.prior_loss.ha)} of earlier loss excluded` : undefined} />
             {s1?.loss_ha != null
               ? <Stat label="Forest loss (radar)" value={fmtHa(s1.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s1.largest_patch_ha ?? 0)}`} />
               : <Stat label="Forest loss" value={fmtHa(s2.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s2.largest_patch_ha ?? 0)}`} />}
@@ -606,9 +606,9 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
           </div>
           <Card title="Map layers" icon="layers">
             <div className="stack-sm">
-              <Switch checked={layers.loss} onChange={(v) => layers.set("loss", v)} label={<span className="row gap"><span className="swatch" /> Loss pixels</span>} description="Pixels that crossed the loss threshold" />
+              <Switch checked={layers.loss} onChange={(v) => layers.set("loss", v)} label={<span className="row gap"><span className="swatch" /> New forest loss</span>} description="Pixels that crossed the forest-loss thresholds this period" />
               <Switch checked={layers.ndvi} onChange={(v) => layers.set("ndvi", v)} label="NDVI layer" description="Vegetation index of the period composite" />
-              <Switch checked={layers.prior} onChange={(v) => layers.set("prior", v)} label={<span className="row gap"><span className="swatch swatch--prior" /> Lost earlier</span>} description="Confirmed in earlier months; stays out of the forest, regrowth is not counted back" />
+              <Switch checked={layers.prior} onChange={(v) => layers.set("prior", v)} label={<span className="row gap"><span className="swatch swatch--prior" /> Earlier loss</span>} description="Confirmed in earlier months; stays out of the forest, regrowth is not counted back" />
             </div>
           </Card>
         </>

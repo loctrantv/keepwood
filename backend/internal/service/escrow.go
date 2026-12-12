@@ -133,7 +133,7 @@ func (s *Service) releaseFor(per *store.Period) {
 			}
 			e.Released++
 			e.ReleasedFor = strings.Trim(e.ReleasedFor+","+per.ID, ",")
-			s.Store.AddEvent(ctx, e.ID, "tranche_released", fmt.Sprintf("%s to the funder's Fiber wallet after period %s %s settled (tx %s)",
+			s.Store.AddEvent(ctx, e.ID, "tranche_released", fmt.Sprintf("%s to the funder's Fiber node after payout period %s %s settled (tx %s)",
 				ckbFmt(e.Tranche), per.PeriodStart, per.ID, h))
 			s.Store.AddEvent(ctx, per.ID, "escrow_tranche", fmt.Sprintf("escrow %s released %s to top up the payout channel (tx %s)",
 				e.ID, ckbFmt(e.Tranche), h))

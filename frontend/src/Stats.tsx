@@ -218,7 +218,7 @@ function LatencyCard({ s }: { s: Stats }) {
         <div>
           <div className="st-lat__label">Evidence on CKB → paid</div>
           <div className="st-lat__value">{release.n ? fmtDur(release.median_s) : "–"}</div>
-          <div className="st-lat__sub">median · p90 {release.n ? fmtDur(release.p90_s) : "–"} · n {release.n}</div>
+          <div className="st-lat__sub">median · p90 {release.n ? fmtDur(release.p90_s) : "–"} · n {release.n}{s.latency.refund?.n ? ` · refunds ${fmtDur(s.latency.refund.median_s)}` : ""}</div>
         </div>
         <div>
           <div className="st-lat__label">Funds locked → closed</div>
@@ -455,7 +455,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               <div className="st-hero__main">
                 <div className="st-hero__label"><Icon name="zap" size={15} /> Fiber release time</div>
                 <div className="st-hero__value">{s.latency.release.n ? fmtDur(s.latency.release.median_s) : "–"}</div>
-                <div className="st-hero__sub">Median time from evidence anchored on CKB to the steward being paid, over {s.latency.release.n} payouts. The money sits in a hold invoice until then; no custodian, no batch run.</div>
+                <div className="st-hero__sub">Median time from evidence anchored on CKB to the steward being paid, over {s.latency.release.n} payouts.{s.latency.lock.n ? ` The full cycle, from funds locked through the satellite check to payout or refund, takes ${fmtDur(s.latency.lock.median_s)}.` : ""} The money sits in a hold invoice until then; no custodian, no batch run.</div>
               </div>
               <div className="st-hero__flow" aria-label="How a payout closes">
                 {[
@@ -476,7 +476,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               <Kpi icon="checkCircle" label="Verified and paid" value={rate == null ? "–" : `${rate}`} unit={rate == null ? undefined : "%"} sub={<>of {closed} closed periods; the rest refunded automatically</>} />
               <Kpi icon="hash" label="Evidence on CKB" value={`${s.analyses.anchored}`} unit={`/ ${s.analyses.done}`} sub="bundle hashes anchored before any money moved" />
               <Kpi icon="tree" label="Carbon stock (estimate)" value={compact(s.carbon.stock_tco2e)} unit="tCO2e" sub={<>IPCC Tier 1 defaults · not a carbon credit{s.carbon.emitted_tco2e ? ` · ≈${compact(s.carbon.emitted_tco2e)} emitted in flagged periods` : ""}</>} />
-              <Kpi icon="network" label="Steward-run nodes" value={nf.format(s.periods.own_node)} unit="periods" sub="paid to a co-op's own Fiber node, which issued its own invoice" />
+              <Kpi icon="network" label="Steward-run nodes" value={nf.format(s.periods.own_node)} unit="periods" sub="paid to a steward-run Fiber node that issued its own hold invoice" />
               <Kpi icon="wallet" label="L1 escrow budget" value={`${s.escrow.tranches}`} unit={`/ ${s.escrow.months || 0} months`} sub={<>{compact(s.escrow.released_ckb)} CKB released · {compact(s.escrow.locked_ckb)} CKB locked</>} />
             </section>
 
@@ -500,7 +500,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
             </Card>
 
             <section className="st-row st-row--2-1">
-              <Card title="Forest loss detected" icon="alertCircle" subtitle="Hectares of baseline forest lost vs the same month last year"
+              <Card title="Forest loss detected" icon="alertCircle" subtitle="Hectares of new forest loss vs the same month last year"
                 actions={<ViewToggle value={lView} onChange={setLView} />}>
                 {lView === "chart" ? <LossChart s={s} /> : <LossTable s={s} />}
               </Card>
@@ -509,7 +509,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               </Card>
             </section>
 
-            <Card title="Latest evidence on CKB" icon="hash" subtitle="Each Evidence Bundle is hashed and written to CKB testnet; anyone can re-hash it and compare">
+            <Card title="Latest evidence on CKB" icon="hash" subtitle="Each Evidence Bundle is hashed and anchored on CKB testnet; anyone can re-hash it and compare">
               {(s.anchors ?? []).length === 0 ? <Empty icon="hash" title="Nothing anchored yet" /> : (
                 <div className="st-tablewrap">
                   <table className="st-table st-table--rows">
