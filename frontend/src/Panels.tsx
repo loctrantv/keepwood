@@ -423,7 +423,7 @@ export function Timeline({ periods, onOpen }: { periods: Period[]; onOpen: (id: 
       <div className="tl-legend">
         <span><i style={{ background: "#0aac23" }} />✓ Paid</span>
         <span><i style={{ background: "#dc3c3d" }} />! Forest loss</span>
-        <span><i style={{ background: "#fbb315" }} />☁ Cloud gap</span>
+        <span><i style={{ background: "#fbb315" }} />☁ Cloud Gap</span>
         <span><i style={{ background: "#7cc4ff" }} />Loss (ha)</span>
       </div>
     </Card>

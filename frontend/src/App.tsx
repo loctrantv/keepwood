@@ -190,9 +190,9 @@ export default function App() {
         </section>
 
         <section className="legend">
-          <div className="legend__row"><StatusDot tone="success" /><span><b>Verified intact</b> · steward paid</span></div>
-          <div className="legend__row"><StatusDot tone="danger" /><span><b>Needs review</b> · funder refunded</span></div>
-          <div className="legend__row"><StatusDot tone="neutral" /><span><b>Cloud gap</b> · funder refunded</span></div>
+          <div className="legend__row"><StatusDot tone="success" /><span><b>Verified Intact</b> · steward paid</span></div>
+          <div className="legend__row"><StatusDot tone="danger" /><span><b>Needs Review</b> · funder refunded</span></div>
+          <div className="legend__row"><StatusDot tone="neutral" /><span><b>Cloud Gap</b> · funder refunded</span></div>
         </section>
       </aside>
 
