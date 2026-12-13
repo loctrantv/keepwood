@@ -14,12 +14,12 @@ type Preset struct {
 }
 
 var All = []Preset{
-	{ID: "can-gio-mangrove", File: "can-gio-mangrove.geojson", Name: "Can Gio mangroves, Vietnam (intact control)",
-		Note: "Mangrove forest of the Can Gio Mangrove Biosphere Reserve (UNESCO, Ho Chi Minh City). OSM boundary trimmed to dry-season forest cover. Expected: Verified Intact."},
-	{ID: "u-minh-thuong-peat", File: "u-minh-thuong-peat.geojson", Name: "U Minh Thuong peat forest, Vietnam (intact control)",
-		Note: "Melaleuca forest on peat in U Minh Thuong National Park (Mekong Delta), ringed by canals and rice fields. OSM boundary trimmed to dry-season forest cover. Expected: Verified Intact."},
-	{ID: "leuweung-sancang", File: "leuweung-sancang.geojson", Name: "Leuweung Sancang forest, Indonesia (intact control)",
-		Note: "Lowland coastal forest of the Leuweung Sancang nature reserve (Garut, south coast of West Java), surrounded by plantations and farmland. OSM boundary trimmed to dry-season forest cover. Expected: Verified Intact."},
-	{ID: "altamira-loss", File: "altamira-loss.geojson", Name: "Altamira clearing, Brazil (loss control)",
-		Note: "Forest around INPE DETER alert 26215 (clear-cut, 3.28 km2, seen 2026-08-05): the alert polygon buffered 450 m and smoothed. Expected: Needs Review from mid 2026."},
+	{ID: "can-gio-mangrove", File: "can-gio-mangrove.geojson", Name: "Can Gio mangroves, Vietnam (intact site)",
+		Note: "Mangrove forest of the Can Gio Mangrove Biosphere Reserve (UNESCO, Ho Chi Minh City). OSM boundary trimmed to dry-season forest cover. Expected: Forest intact."},
+	{ID: "u-minh-thuong-peat", File: "u-minh-thuong-peat.geojson", Name: "U Minh Thuong peat forest, Vietnam (intact site)",
+		Note: "Melaleuca forest on peat in U Minh Thuong National Park (Mekong Delta), ringed by canals and rice fields. OSM boundary trimmed to dry-season forest cover. Expected: Forest intact."},
+	{ID: "leuweung-sancang", File: "leuweung-sancang.geojson", Name: "Leuweung Sancang forest, Indonesia (intact site)",
+		Note: "Lowland coastal forest of the Leuweung Sancang nature reserve (Garut, south coast of West Java), surrounded by plantations and farmland. OSM boundary trimmed to dry-season forest cover. Expected: Forest intact."},
+	{ID: "altamira-loss", File: "altamira-loss.geojson", Name: "Altamira clearing, Brazil (clearing site)",
+		Note: "Forest around INPE DETER alert 26215 (clear-cut, 3.28 km2, seen 2026-08-05): the alert polygon buffered 450 m and smoothed. Expected: Forest loss flagged from mid-2026."},
 }

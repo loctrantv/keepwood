@@ -19,6 +19,7 @@ import urllib.request
 
 RPC = os.environ.get("COOP_RPC", "http://127.0.0.1:8257")
 API = os.environ.get("KEEPWOOD_API", "http://127.0.0.1:8790")
+ADMIN_TOKEN = os.environ.get("KEEPWOOD_ADMIN_TOKEN", "")
 # Asset scripts this cooperative accepts (must match its node's udt_whitelist).
 UDT = {
     "SUSD": {"code_hash": "0x25c29dc317811a6f6f3985a7a9ebc4838bd388d19d0feeecf0bcd60f6c0975bb", "hash_type": "type",
@@ -28,14 +29,20 @@ UDT = {
 }
 
 
-def http(url, body=None):
-    req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None,
-                                 {"Content-Type": "application/json", "User-Agent": "keepwood-coop/0.1"})
+def http(url, body=None, headers=None):
+    hdrs = {"Content-Type": "application/json", "User-Agent": "keepwood-coop/0.1"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, json.dumps(body).encode() if body is not None else None, hdrs)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         return {"error": e.read().decode(errors="replace")}
+
+
+def api_headers():
+    return {"X-Admin-Token": ADMIN_TOKEN} if ADMIN_TOKEN else None
 
 
 def node(method, params=None):
@@ -46,18 +53,24 @@ def node(method, params=None):
 
 
 def handle(me):
-    for p in http(f"{API}/api/periods") or []:
+    periods = http(f"{API}/api/periods")
+    if not isinstance(periods, list):
+        raise RuntimeError(f"list periods failed: {periods}")
+    for p in periods:
         if p.get("steward_mode") != "own_node" or p.get("steward_pubkey", "").lower() != me:
             continue
         pid, st, ph = p["id"], p["state"], p["payment_hash"]
         if st == "awaiting_invoice":
-            params = {"amount": hex(p["amount_base"]), "currency": "Fibt", "payment_hash": ph, "hash_algorithm": "sha256",
-                      "description": f"Keepwood {p['parcel_id']} {p['period_start']}..{p['period_end']}",
-                      "expiry": hex(24 * 3600), "final_expiry_delta": hex(16 * 3600 * 1000)}
-            if p["asset"] != "CKB":
-                params["udt_type_script"] = UDT[p["asset"]]
-            inv = node("new_invoice", params)["invoice_address"]
-            r = http(f"{API}/api/periods/{pid}/invoice", {"invoice": inv})
+            try:
+                inv = node("get_invoice", {"payment_hash": ph})["invoice_address"]
+            except RuntimeError:
+                params = {"amount": hex(p["amount_base"]), "currency": "Fibt", "payment_hash": ph, "hash_algorithm": "sha256",
+                          "description": f"Keepwood {p['parcel_id']} {p['period_start']}..{p['period_end']}",
+                          "expiry": hex(24 * 3600), "final_expiry_delta": hex(16 * 3600 * 1000)}
+                if p["asset"] != "CKB":
+                    params["udt_type_script"] = UDT[p["asset"]]
+                inv = node("new_invoice", params)["invoice_address"]
+            r = http(f"{API}/api/periods/{pid}/invoice", {"invoice": inv}, api_headers())
             print(pid, "invoice submitted" if "error" not in r else f"invoice rejected: {r['error']}", flush=True)
         elif st == "released":
             pre = http(f"{API}/api/periods/{pid}").get("preimage")

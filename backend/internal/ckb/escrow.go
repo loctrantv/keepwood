@@ -159,11 +159,20 @@ func (e *Escrow) BlockAt(ctx context.Context, t time.Time) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	old, err := e.RPC.GetHeaderByNumber(ctx, tip.Number-2000, nil)
-	if err != nil {
-		return 0, err
+	var span uint64 = 2000
+	if tip.Number < span {
+		span = tip.Number
 	}
-	msPerBlock := float64(tip.Timestamp-old.Timestamp) / 2000
+	var msPerBlock float64 = 10_000
+	if span > 0 {
+		old, err := e.RPC.GetHeaderByNumber(ctx, tip.Number-span, nil)
+		if err != nil {
+			return 0, err
+		}
+		if tip.Timestamp > old.Timestamp {
+			msPerBlock = float64(tip.Timestamp-old.Timestamp) / float64(span)
+		}
+	}
 	ahead := float64(t.UnixMilli()-int64(tip.Timestamp)) / msPerBlock
 	if ahead < 1 {
 		ahead = 1

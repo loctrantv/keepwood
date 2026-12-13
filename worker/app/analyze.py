@@ -188,7 +188,11 @@ def s2_composite(catalog, geom, grid, start, end, windows=None):
         clean = np.isin(scl, S2_CLEAN_SCL) & ~dilate(np.isin(scl, S2_CLOUD_SCL), CLOUD_BUFFER_PX) & grid.inside
         if clean.sum() / grid.inside.sum() < MIN_SCENE_CLEAN:
             continue
-        off = 1000.0 if str(it.properties.get("s2:processing_baseline", "0")) >= "04.00" else 0.0
+        try:
+            pb = float(it.properties.get("s2:processing_baseline") or 0)
+        except (TypeError, ValueError):
+            pb = 0.0
+        off = 1000.0 if pb >= 4.0 else 0.0
         blue = (read(it.assets["B02"].href, grid, nodata=0) - off) / 10000.0
         clean &= blue < HAZE_BLUE_MAX
         red = read(it.assets["B04"].href, grid, nodata=0) - off
@@ -303,12 +307,13 @@ def png(arr: np.ndarray, kind: str) -> str:
 
 
 def canonical(obj) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
 def analyze(aoi_obj: dict, period_start: date, period_end: date,
             baseline_start: date | None = None, baseline_end: date | None = None,
-            history_year: int | None = 2015, parcel_id: str | None = None) -> dict:
+            history_year: int | None = 2015, parcel_id: str | None = None,
+            record_history: bool = True) -> dict:
     geom = shape(load_aoi(aoi_obj))
     km2 = area_km2(geom)
     if km2 > MAX_AREA_KM2:
@@ -323,6 +328,8 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     grid = make_grid(geom)
     cat = open_catalog()
     n_inside = int(grid.inside.sum())
+    if n_inside == 0:
+        raise ValueError("AOI is too small to cover any 10 m grid pixel")
     shape2 = (grid.height, grid.width)
     aoi_sha = hashlib.sha256(canonical(mapping(geom))).hexdigest()
     prior, hist = loss_history.state(parcel_id, aoi_sha, period_start, shape2)
@@ -458,7 +465,13 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         lost = 0.0
     else:
         lost = None  # not measurable this period
-    kept_ha = round(max(s2["baseline_forest_ha"] - (lost or 0.0), 0.0), 2) if s2["baseline_forest_ha"] else None
+    if optical:
+        forest_ha_ref = s2["baseline_forest_ha"]
+    elif "sentinel1" in sources and sources["sentinel1"].get("forest_mask") != "whole_parcel":
+        forest_ha_ref = sources["sentinel1"].get("compared_ha") or s2["baseline_forest_ha"]
+    else:
+        forest_ha_ref = s2["baseline_forest_ha"]
+    kept_ha = round(max(forest_ha_ref - (lost or 0.0), 0.0), 2) if forest_ha_ref else None
     carbon = carbon_estimate(kept_ha, lost)
     if lost == 0.0 and s2["loss_ha"]:
         carbon["note"] += f" {s2['loss_ha']} ha of NDVI change was below the detection thresholds and is not counted."
@@ -499,7 +512,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "reason": reason,
     }
     digest = hashlib.sha256(canonical(bundle)).hexdigest()
-    if parcel_id:
+    if parcel_id and record_history:
         flag = (loss if status != "cloud_gap" else np.zeros(shape2, bool)) & grid.inside
         loss_history.save(parcel_id, aoi_sha, period_start, period_end, {
             # radar loss is confirmed at once only when it decided Needs Review; scattered radar pixels stay pending

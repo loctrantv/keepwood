@@ -338,8 +338,7 @@ func (a *API) buildStats(ctx context.Context) (*stats, error) {
 	for _, pc := range parcels {
 		names[pc.ID] = pc.Name
 	}
-	for i := len(analyses) - 1; i >= 0 && len(s.Anchors) < 8; i-- {
-		an := analyses[i]
+	for _, an := range analyses {
 		if an.AnchorTx == "" {
 			continue
 		}
@@ -347,6 +346,9 @@ func (a *API) buildStats(ctx context.Context) (*stats, error) {
 			PeriodEnd: an.PeriodEnd, Result: an.Result, Bundle: an.BundleSHA256, AnchorTx: an.AnchorTx, ExplorerTx: a.cfg.ExplorerTx + an.AnchorTx, At: an.UpdatedAt})
 	}
 	sort.SliceStable(s.Anchors, func(i, j int) bool { return s.Anchors[i].At > s.Anchors[j].At })
+	if len(s.Anchors) > 8 {
+		s.Anchors = s.Anchors[:8]
+	}
 
 	for _, e := range escrows {
 		s.Escrow.Count++

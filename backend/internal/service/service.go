@@ -77,9 +77,11 @@ func (s *Service) QueueAnalysis(ctx context.Context, p *store.Parcel, start, end
 	if err := s.Store.CreateAnalysis(ctx, a); err != nil {
 		return nil, err
 	}
+	ac := *a
 	err := s.enqueue(func(ctx context.Context) {
-		if err := s.runAnalysis(ctx, p, a); err == nil && anchor {
-			_ = s.anchorAnalysis(ctx, a)
+		// Standalone analyses ("Analyze only") read prior loss history for display, but do not mutate it.
+		if err := s.runAnalysis(ctx, p, &ac, false); err == nil && anchor {
+			_ = s.anchorAnalysis(ctx, &ac)
 		}
 	})
 	if err != nil {
@@ -90,12 +92,14 @@ func (s *Service) QueueAnalysis(ctx context.Context, p *store.Parcel, start, end
 	return a, nil
 }
 
-func (s *Service) runAnalysis(ctx context.Context, p *store.Parcel, a *store.Analysis) error {
+func (s *Service) runAnalysis(ctx context.Context, p *store.Parcel, a *store.Analysis, recordHistory bool) error {
 	a.Job = "running"
 	_ = s.Store.SaveAnalysis(ctx, a)
 	actx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	r, err := s.Worker.Analyze(actx, worker.AnalyzeRequest{AOI: json.RawMessage(p.GeoJSON), Start: a.PeriodStart, End: a.PeriodEnd, ParcelID: p.ID})
+	r, err := s.Worker.Analyze(actx, worker.AnalyzeRequest{
+		AOI: json.RawMessage(p.GeoJSON), Start: a.PeriodStart, End: a.PeriodEnd, ParcelID: p.ID, RecordHistory: recordHistory,
+	})
 	if err != nil {
 		a.Job, a.Error = "failed", err.Error()
 		_ = s.Store.SaveAnalysis(ctx, a)
@@ -120,12 +124,15 @@ func (s *Service) anchorAnalysis(ctx context.Context, a *store.Analysis) error {
 	tx, err := s.Anchor.Anchor(actx, a.BundleSHA256)
 	if tx != "" {
 		a.AnchorTx = tx
-		_ = s.Store.SaveAnalysis(ctx, a)
 	}
 	if err != nil {
+		a.Error = "anchor failed: " + err.Error()
+		_ = s.Store.SaveAnalysis(ctx, a)
 		slog.Error("anchor failed", "analysis", a.ID, "tx", tx, "err", err)
 		return err
 	}
+	a.Error = ""
+	_ = s.Store.SaveAnalysis(ctx, a)
 	slog.Info("anchored", "analysis", a.ID, "tx", tx)
 	return nil
 }
@@ -135,7 +142,15 @@ func (s *Service) QueueAnchor(a *store.Analysis) error {
 	if a.Job != "done" {
 		return errors.New("analysis is not finished")
 	}
-	return s.enqueue(func(ctx context.Context) { _ = s.anchorAnalysis(ctx, a) })
+	if s.Anchor == nil {
+		return errors.New("anchoring disabled: no anchor key")
+	}
+	if a.Error != "" {
+		a.Error = ""
+		_ = s.Store.SaveAnalysis(context.Background(), a)
+	}
+	ac := *a
+	return s.enqueue(func(ctx context.Context) { _ = s.anchorAnalysis(ctx, &ac) })
 }
 
 // ---------- payment periods
@@ -173,7 +188,8 @@ func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end s
 			short(stewardPubkey), asset.Format(amount)))
 		return per, nil
 	}
-	if err := s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, per) }); err != nil {
+	perCopy := *per
+	if err := s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, &perCopy) }); err != nil {
 		s.fail(ctx, per, err)
 		return nil, err
 	}
@@ -244,7 +260,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	}
 	per.AnalysisID = a.ID
 	s.set(ctx, per, "analyzing", "analysis_started", "querying Sentinel-2 / Sentinel-1 / Landsat")
-	if err := s.runAnalysis(ctx, p, a); err != nil {
+	if err := s.runAnalysis(ctx, p, a, true); err != nil {
 		s.refund(ctx, per, "analysis failed: "+err.Error())
 		return
 	}
@@ -285,13 +301,13 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 func ResultLabel(r string) string {
 	switch r {
 	case "verified_intact":
-		return "Verified Intact"
+		return "Forest intact"
 	case "verified_intact_radar":
-		return "Verified Intact (radar)"
+		return "Forest intact (radar)"
 	case "needs_review":
-		return "Needs Review"
+		return "Forest loss flagged"
 	case "cloud_gap":
-		return "Cloud Gap"
+		return "No clear imagery"
 	}
 	return r
 }
@@ -373,10 +389,24 @@ func (s *Service) SubmitInvoice(ctx context.Context, per *store.Period, invoice 
 	if err != nil {
 		return err
 	}
+	claimed, err := s.Store.ClaimOwnNodeInvoice(ctx, per.ID, invoice)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return errors.New("this period is not waiting for a steward invoice")
+	}
 	per.Invoice = invoice
-	s.set(ctx, per, "invoice_created", "hold_invoice", fmt.Sprintf("steward node %s issued hold invoice for %s",
+	per.State = "invoice_created"
+	perCopy := *per
+	if err := s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, &perCopy) }); err != nil {
+		per.State, per.Invoice = "awaiting_invoice", ""
+		_ = s.Store.SavePeriod(ctx, per)
+		return err
+	}
+	s.Store.AddEvent(ctx, per.ID, "hold_invoice", fmt.Sprintf("steward node %s issued hold invoice for %s",
 		short(per.StewardPubkey), asset.Format(uint64(per.Amount))))
-	return s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, per) })
+	return nil
 }
 
 // waitHeld waits until the funder's payment has stayed in flight for `hold` (the steward node holds the HTLC).
@@ -436,7 +466,7 @@ func (s *Service) watchOwnNode(per *store.Period) {
 
 // ResumeOwnNode restarts watchers for own_node periods that were waiting when the API stopped.
 func (s *Service) ResumeOwnNode(ctx context.Context) {
-	ps, err := s.Store.ListPeriods(ctx, "")
+	ps, err := s.Store.AllPeriods(ctx)
 	if err != nil {
 		return
 	}

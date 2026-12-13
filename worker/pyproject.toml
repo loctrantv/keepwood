@@ -9,6 +9,7 @@ dependencies = [
   "pystac-client>=0.8",
   "planetary-computer>=1.0",
   "shapely>=2.0",
+  "pillow>=10",
 ]
 
 [project.optional-dependencies]

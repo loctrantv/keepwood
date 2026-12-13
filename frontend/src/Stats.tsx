@@ -40,7 +40,7 @@ function niceScale(max: number, count = 4) {
 
 function cellOutcome(c: MatrixCell): { key: keyof typeof STATUS; glyph: string; label: string } {
   if (c.state === "settled") return { key: "paid", glyph: "✓", label: "Paid to steward" };
-  if (c.state === "refunded") return c.result === "cloud_gap" ? { key: "cloud", glyph: "☁", label: "Refunded · cloud gap" } : { key: "loss", glyph: "!", label: "Refunded · forest loss" };
+  if (c.state === "refunded") return c.result === "cloud_gap" ? { key: "cloud", glyph: "☁", label: "Refunded · no clear imagery" } : { key: "loss", glyph: "!", label: "Refunded · forest loss flagged" };
   if (c.state === "failed") return { key: "failed", glyph: "×", label: "Failed" };
   return { key: "progress", glyph: "…", label: stateLabel(c.state) };
 }
@@ -93,7 +93,7 @@ function useWidth<T extends HTMLElement>() {
 const STACK: { key: "paid" | "refunded_loss" | "refunded_cloud" | "failed" | "in_progress"; color: string; label: string; glyph: string }[] = [
   { key: "paid", color: STATUS.paid, label: "Paid", glyph: "✓" },
   { key: "refunded_loss", color: STATUS.loss, label: "Refunded · forest loss", glyph: "!" },
-  { key: "refunded_cloud", color: STATUS.cloud, label: "Refunded · cloud gap", glyph: "☁" },
+  { key: "refunded_cloud", color: STATUS.cloud, label: "Refunded · no clear imagery", glyph: "☁" },
   { key: "failed", color: STATUS.failed, label: "Failed", glyph: "×" },
   { key: "in_progress", color: STATUS.progress, label: "In progress", glyph: "…" },
 ];
@@ -216,23 +216,23 @@ function LatencyCard({ s }: { s: Stats }) {
     <div className="st-lat">
       <div className="st-lat__row">
         <div>
-          <div className="st-lat__label">Evidence on CKB → paid</div>
+          <div className="st-lat__label">Proof on CKB → paid</div>
           <div className="st-lat__value">{release.n ? fmtDur(release.median_s) : "–"}</div>
-          <div className="st-lat__sub">median · p90 {release.n ? fmtDur(release.p90_s) : "–"} · n {release.n}{s.latency.refund?.n ? ` · refunds ${fmtDur(s.latency.refund.median_s)}` : ""}</div>
+          <div className="st-lat__sub">median · p90 {release.n ? fmtDur(release.p90_s) : "–"} · {release.n} payouts{s.latency.refund?.n ? ` · refunds ${fmtDur(s.latency.refund.median_s)}` : ""}</div>
         </div>
         <div>
           <div className="st-lat__label">Funds locked → closed</div>
           <div className="st-lat__value">{lock.n ? fmtDur(lock.median_s) : "–"}</div>
-          <div className="st-lat__sub">median · p90 {lock.n ? fmtDur(lock.p90_s) : "–"} · includes the satellite check</div>
+          <div className="st-lat__sub">median · p90 {lock.n ? fmtDur(lock.p90_s) : "–"} · includes satellite check</div>
         </div>
       </div>
-      {lock.n > 0 && (
+      {lock.n > 0 && lock.max_s > 0 && (
         <div className="st-range" aria-label={`Lock duration from ${fmtDur(lock.min_s)} to ${fmtDur(lock.max_s)}`}>
           <div className="st-range__track">
             <span className="st-range__iqr" style={{ left: `${(lock.median_s / lock.max_s) * 100}%`, width: `${((lock.p90_s - lock.median_s) / lock.max_s) * 100}%` }} />
             <span className="st-range__med" style={{ left: `${(lock.median_s / lock.max_s) * 100}%` }} />
           </div>
-          <div className="st-range__ticks"><span>{fmtDur(lock.min_s)}</span><span>median → p90</span><span>{fmtDur(lock.max_s)}</span></div>
+          <div className="st-range__ticks"><span>min {fmtDur(lock.min_s)}</span><span>median → p90</span><span>max {fmtDur(lock.max_s)}</span></div>
         </div>
       )}
     </div>
@@ -288,17 +288,17 @@ function Matrix({ s, onOpen }: { s: Stats; onOpen: (parcelId: string, periodId: 
           <Tip x={Math.min(Math.max(hov.x, 110), w - 110)} y={hov.y - 8} align="center">
             <b>{parcelLabel(hov.r.name).title} · {monthName(hov.c.month)}</b>
             <span className="st-tip__row"><i style={{ background: STATUS[o.key] }}>{o.glyph}</i>{o.label}</span>
-            {hov.c.result && <span className="st-tip__row">Evidence: {RESULT_LABEL[hov.c.result] ?? humanize(hov.c.result)}</span>}
+            {hov.c.result && <span className="st-tip__row">Result: {RESULT_LABEL[hov.c.result] ?? humanize(hov.c.result)}</span>}
             {hov.c.loss_ha != null && <span className="st-tip__row">Forest loss <em>{hov.c.loss_ha} ha</em></span>}
             <span className="st-tip__row">Payment <em>{hov.c.amount} {hov.c.asset}</em></span>
-            <span className="st-tip__hint">Click to open the period</span>
+            <span className="st-tip__hint">Click to open this period</span>
           </Tip>
         );
       })()}
       <Legend items={[
         { color: STATUS.paid, glyph: "✓", label: "Paid to steward" },
         { color: STATUS.loss, glyph: "!", label: "Refunded · forest loss" },
-        { color: STATUS.cloud, glyph: "☁", label: "Refunded · cloud gap" },
+        { color: STATUS.cloud, glyph: "☁", label: "Refunded · no clear imagery" },
         { color: STATUS.progress, glyph: "…", label: "In progress" },
       ]} />
     </div>
@@ -394,17 +394,17 @@ function LossTable({ s }: { s: Stats }) {
 
 function EscrowMeter({ s }: { s: Stats }) {
   const e = s.escrow;
-  if (!e.count) return <Empty icon="lock" title="No escrow yet">Multi-month budgets lock CKB in a 2-of-2 multisig on L1.</Empty>;
+  if (!e.count) return <Empty icon="lock" title="No escrow yet">Multi-month budgets lock CKB in a 2-of-2 multisig on CKB.</Empty>;
   return (
     <div className="st-escrow">
       <div className="st-escrow__nums">
-        <div><span>Released to steward</span><b>{compact(e.released_ckb)} <em>CKB</em></b></div>
-        <div><span>Still locked on L1</span><b>{compact(e.locked_ckb)} <em>CKB</em></b></div>
+        <div><span>Released to funder node</span><b>{compact(e.released_ckb)} <em>CKB</em></b></div>
+        <div><span>Still locked on CKB</span><b>{compact(e.locked_ckb)} <em>CKB</em></b></div>
       </div>
-      <div className="st-meter" role="img" aria-label={`${e.tranches} of ${e.months} monthly tranches released`}>
+      <div className="st-meter" role="img" aria-label={`${e.tranches} of ${e.months} monthly releases sent`}>
         {Array.from({ length: e.months }, (_, i) => <span key={i} className={i < e.tranches ? "on" : ""} />)}
       </div>
-      <div className="st-escrow__foot">{e.tranches} of {e.months} monthly tranches released · {e.active} active escrow{e.active === 1 ? "" : "s"} · funder holds a pre-signed refund</div>
+      <div className="st-escrow__foot">{e.tranches} of {e.months} monthly releases sent · {e.active} active escrow{e.active === 1 ? "" : "s"} · funder holds a pre-signed refund</div>
     </div>
   );
 }
@@ -446,7 +446,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
           </div>
         </header>
 
-        {err && !s && <Alert tone="danger" title="Could not load stats">{err === "HTTP 404" || err.includes("404") ? "This API does not serve /api/stats yet. Deploy the latest backend." : err}</Alert>}
+        {err && !s && <Alert tone="danger" title="Could not load stats">{err === "HTTP 404" || err.includes("404") ? "Statistics are temporarily unavailable. Please try again later." : err}</Alert>}
         {!s && !err && <LoadingBlock lines={6} />}
 
         {s && (
@@ -455,13 +455,13 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               <div className="st-hero__main">
                 <div className="st-hero__label"><Icon name="zap" size={15} /> Fiber release time</div>
                 <div className="st-hero__value">{s.latency.release.n ? fmtDur(s.latency.release.median_s) : "–"}</div>
-                <div className="st-hero__sub">Median time from evidence anchored on CKB to the steward being paid, over {s.latency.release.n} payouts.{s.latency.lock.n ? ` The full cycle, from funds locked through the satellite check to payout or refund, takes ${fmtDur(s.latency.lock.median_s)}.` : ""} The money sits in a hold invoice until then; no custodian, no batch run.</div>
+                <div className="st-hero__sub">Median time from proof anchored on CKB to the steward being paid, across {s.latency.release.n} payouts.{s.latency.lock.n ? ` The full cycle, from funds locked through the satellite check to payout or refund, takes ${fmtDur(s.latency.lock.median_s)}.` : ""} Funds stay in a hold invoice until then; no custodian, no batch run.</div>
               </div>
               <div className="st-hero__flow" aria-label="How a payout closes">
                 {[
                   { icon: "lock" as IconName, t: "Locked", d: "hold invoice" },
                   { icon: "satellite" as IconName, t: "Checked", d: "Sentinel-2 / -1" },
-                  { icon: "hash" as IconName, t: "Anchored", d: "bundle hash on CKB" },
+                  { icon: "hash" as IconName, t: "Anchored", d: "report hash on CKB" },
                   { icon: "zap" as IconName, t: "Paid", d: s.latency.release.n ? `in ${fmtDur(s.latency.release.median_s)}` : "or refunded" },
                 ].map((f, i) => (
                   <div key={f.t} className="st-hero__step"><span><Icon name={f.icon} size={14} /></span><b>{f.t}</b><em>{f.d}</em>{i < 3 && <i aria-hidden="true" />}</div>
@@ -470,14 +470,14 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
             </section>
 
             <section className="st-kpis">
-              <Kpi icon="layers" label="Area under watch" value={compact(s.parcels.area_ha)} unit="ha" sub={<>{s.parcels.total} parcels · {fmtHa(s.parcels.forest_ha)} forest at baseline</>} />
+              <Kpi icon="layers" label="Monitored area" value={compact(s.parcels.area_ha)} unit="ha" sub={<>{s.parcels.total} parcels · {fmtHa(s.parcels.forest_ha)} baseline forest</>} />
               <Kpi icon="calendar" label="Payout periods" value={nf.format(s.periods.total)} sub={<>{s.periods.paid} paid · {s.periods.refunded_loss + s.periods.refunded_cloud} refunded · {s.periods.in_progress} in progress</>} />
               <Kpi icon="coins" label="Paid to stewards" value={amounts(s.paid_out)} sub={<>Refunded to funders: {amounts(s.refunded)}</>} tone="success" />
               <Kpi icon="checkCircle" label="Verified and paid" value={rate == null ? "–" : `${rate}`} unit={rate == null ? undefined : "%"} sub={<>of {closed} closed periods; the rest refunded automatically</>} />
-              <Kpi icon="hash" label="Evidence on CKB" value={`${s.analyses.anchored}`} unit={`/ ${s.analyses.done}`} sub="bundle hashes anchored before any money moved" />
+              <Kpi icon="hash" label="Proofs on CKB" value={`${s.analyses.anchored}`} unit={`/ ${s.analyses.done}`} sub="report hashes anchored before any funds moved" />
               <Kpi icon="tree" label="Carbon stock (estimate)" value={compact(s.carbon.stock_tco2e)} unit="tCO2e" sub={<>IPCC Tier 1 defaults · not a carbon credit{s.carbon.emitted_tco2e ? ` · ≈${compact(s.carbon.emitted_tco2e)} emitted in flagged periods` : ""}</>} />
               <Kpi icon="network" label="Steward-run nodes" value={nf.format(s.periods.own_node)} unit="periods" sub="paid to a steward-run Fiber node that issued its own hold invoice" />
-              <Kpi icon="wallet" label="L1 escrow budget" value={`${s.escrow.tranches}`} unit={`/ ${s.escrow.months || 0} months`} sub={<>{compact(s.escrow.released_ckb)} CKB released · {compact(s.escrow.locked_ckb)} CKB locked</>} />
+              <Kpi icon="wallet" label="CKB escrow budget" value={`${s.escrow.tranches}`} unit={`/ ${s.escrow.months || 0} releases`} sub={<>{compact(s.escrow.released_ckb)} CKB released · {compact(s.escrow.locked_ckb)} CKB locked</>} />
             </section>
 
             <section className="st-row st-row--2-1">
@@ -486,7 +486,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
                 {mView === "chart" ? <MonthlyChart s={s} /> : <MonthlyTable s={s} />}
               </Card>
               <div className="st-stack">
-                <Card title="Decision evidence" icon="satellite" subtitle="Which sensor carried each check">
+                <Card title="Satellite data source" icon="satellite" subtitle="Which sensor decided each check">
                   <SourceBar s={s} />
                 </Card>
                 <Card title="Time to settle" icon="zap" subtitle="From the ledger's event log">
@@ -495,25 +495,25 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               </div>
             </section>
 
-            <Card title="Parcel × month" icon="layers" subtitle="One cell per payout period. Hover for the evidence, click to open the period.">
+            <Card title="Parcel × month" icon="layers" subtitle="One cell per payout period. Hover for check details, click to open the period.">
               <Matrix s={s} onOpen={onOpenPeriod} />
             </Card>
 
             <section className="st-row st-row--2-1">
-              <Card title="Forest loss detected" icon="alertCircle" subtitle="Hectares of new forest loss vs the same month last year"
+              <Card title="Forest loss detected" icon="alertCircle" subtitle="Hectares of new forest loss vs the 3-year seasonal baseline"
                 actions={<ViewToggle value={lView} onChange={setLView} />}>
                 {lView === "chart" ? <LossChart s={s} /> : <LossTable s={s} />}
               </Card>
-              <Card title="Multi-month escrow" icon="lock" subtitle="CKB L1, 2-of-2 multisig with a pre-signed refund">
+              <Card title="Multi-month escrow" icon="lock" subtitle="2-of-2 multisig on CKB with a pre-signed refund">
                 <EscrowMeter s={s} />
               </Card>
             </section>
 
-            <Card title="Latest evidence on CKB" icon="hash" subtitle="Each Evidence Bundle is hashed and anchored on CKB testnet; anyone can re-hash it and compare">
+            <Card title="Latest on-chain proofs (CKB)" icon="hash" subtitle="Each verification report is hashed (SHA-256) and anchored on CKB testnet; anyone can re-hash and verify it independently">
               {(s.anchors ?? []).length === 0 ? <Empty icon="hash" title="Nothing anchored yet" /> : (
                 <div className="st-tablewrap">
                   <table className="st-table st-table--rows">
-                    <thead><tr><th>Parcel</th><th>Period</th><th>Result</th><th>Bundle sha256</th><th>CKB tx</th></tr></thead>
+                    <thead><tr><th>Parcel</th><th>Period</th><th>Result</th><th>Report hash (SHA-256)</th><th>CKB tx</th></tr></thead>
                     <tbody>
                       {(s.anchors ?? []).map((a) => (
                         <tr key={a.analysis_id}>

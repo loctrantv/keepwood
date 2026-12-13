@@ -30,6 +30,17 @@ func env(k, def string) string {
 	return def
 }
 
+func splitCSV(v string) []string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func Load() Config {
 	return Config{
 		Addr:            env("KW_ADDR", ":8790"),
@@ -40,7 +51,7 @@ func Load() Config {
 		FunderRPC:       env("KW_FIBER_FUNDER", "http://127.0.0.1:8227"),
 		HubRPC:          env("KW_FIBER_HUB", "http://127.0.0.1:8237"),
 		StewardRPC:      env("KW_FIBER_STEWARD", "http://127.0.0.1:8247"),
-		CORSOrigins:     strings.Split(env("KW_CORS_ORIGINS", "*"), ","),
+		CORSOrigins:     splitCSV(env("KW_CORS_ORIGINS", "*")),
 		ExplorerTx:      env("KW_EXPLORER_TX", "https://testnet.explorer.nervos.org/transaction/"),
 		AdminToken:      env("KW_ADMIN_TOKEN", ""),
 		EscrowFunderKey: env("KW_ESCROW_FUNDER_KEY_FILE", "data/funder.key"),

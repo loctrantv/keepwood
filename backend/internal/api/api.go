@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -122,15 +123,37 @@ type limiter struct {
 
 func newLimiter() *limiter { return &limiter{hits: map[string][]time.Time{}} }
 
+func clientIP(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
 func (a *API) rate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if t := r.Header.Get("X-Admin-Token"); a.cfg.AdminToken != "" && subtle.ConstantTimeCompare([]byte(t), []byte(a.cfg.AdminToken)) == 1 {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ip := r.RemoteAddr
+		ip := clientIP(r.RemoteAddr)
 		now := time.Now()
 		a.lim.mu.Lock()
+		if len(a.lim.hits) > 256 {
+			for k, ts := range a.lim.hits {
+				kept := ts[:0]
+				for _, t := range ts {
+					if now.Sub(t) < 10*time.Minute {
+						kept = append(kept, t)
+					}
+				}
+				if len(kept) == 0 {
+					delete(a.lim.hits, k)
+				} else {
+					a.lim.hits[k] = kept
+				}
+			}
+		}
 		h := a.lim.hits[ip][:0]
 		for _, t := range a.lim.hits[ip] {
 			if now.Sub(t) < 10*time.Minute {

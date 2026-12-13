@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 
@@ -125,7 +126,7 @@ func (a *API) createEscrow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "months must be 1..24")
 		return
 	}
-	tranche := int64(in.TrancheCKB * 1e8)
+	tranche := int64(math.Round(in.TrancheCKB * 1e8))
 	if tranche < ckb.MinCellCKB || in.TrancheCKB > 500 {
 		writeErr(w, 400, "tranche_ckb must be 61..500 (a CKB cell needs at least 61 CKB)")
 		return

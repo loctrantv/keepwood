@@ -10,9 +10,10 @@ if [ -d .git ]; then
   echo "== git pull"; git pull --ff-only
 fi
 
-echo "== build Go API"
-( cd backend && go build -o ../bin/keepwood-api.new ./cmd/api )
+echo "== build Go binaries"
+( cd backend && go build -o ../bin/keepwood-api.new ./cmd/api && go build -o ../bin/ckbtool.new ./cmd/ckbtool )
 mv bin/keepwood-api.new bin/keepwood-api
+mv bin/ckbtool.new bin/ckbtool
 
 echo "== worker deps"
 [ -d worker/.venv ] || python3 -m venv worker/.venv

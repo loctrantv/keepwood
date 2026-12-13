@@ -125,7 +125,7 @@ export default function App() {
   }
 
   const pt = selected ? parcelLabel(selected.name).title : "Parcel";
-  const crumb = view.kind === "network" ? "Network" : view.kind === "analysis" ? `${pt} / Evidence` : view.kind === "period" ? `${pt} / Payout period` : pt;
+  const crumb = view.kind === "network" ? "Network" : view.kind === "analysis" ? `${pt} / Verification report` : view.kind === "period" ? `${pt} / Payout period` : pt;
 
   return (
     <div className={`app ${page === "impact" ? "is-impact" : ""}`}>
@@ -145,10 +145,10 @@ export default function App() {
         </nav>
         <div className="top__right">
           <Badge tone="accent" dot>CKB Testnet</Badge>
-          <button className="netpill" onClick={() => go({ kind: "network" })} title="Fiber nodes, channels and wallets">
+          <button className="netpill" onClick={() => go({ kind: "network" })} title="Fiber nodes, payment channels and wallets">
             <span className="netpill__item"><StatusDot tone={netTone} pulse={!status} /> Fiber <b>{nodesOnline}/{nodes.length || "–"}</b></span>
             <span className="netpill__sep opt" />
-            <span className="netpill__item opt"><Icon name="cpu" size={14} /> Worker <b>{status ? (status.worker_ok ? "online" : "down") : "…"}</b></span>
+            <span className="netpill__item opt"><Icon name="cpu" size={14} /> Analyzer <b>{status ? (status.worker_ok ? "online" : "down") : "…"}</b></span>
           </button>
           <IconButton icon="info" label="About this demo" onClick={() => setShowNotice(true)} />
         </div>
@@ -156,7 +156,7 @@ export default function App() {
 
       <aside className="side">
         <section className="side__section">
-          <div className="side__title"><span>Control parcels</span><span className="count">{presets.length}</span></div>
+          <div className="side__title"><span>Reference sites</span><span className="count">{presets.length}</span></div>
           <ul className="plist">
             {presets.map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
           </ul>
@@ -190,9 +190,9 @@ export default function App() {
         </section>
 
         <section className="legend">
-          <div className="legend__row"><StatusDot tone="success" /><span><b>Verified Intact</b> · steward paid</span></div>
-          <div className="legend__row"><StatusDot tone="danger" /><span><b>Needs Review</b> · funder refunded</span></div>
-          <div className="legend__row"><StatusDot tone="neutral" /><span><b>Cloud Gap</b> · funder refunded</span></div>
+          <div className="legend__row"><StatusDot tone="success" /><span><b>Forest intact</b> · steward paid</span></div>
+          <div className="legend__row"><StatusDot tone="danger" /><span><b>Forest loss flagged</b> · funder refunded</span></div>
+          <div className="legend__row"><StatusDot tone="neutral" /><span><b>No clear imagery</b> · funder refunded</span></div>
         </section>
       </aside>
 
@@ -216,7 +216,7 @@ export default function App() {
         )}
         <div className={`mapchip ${drawing ? "is-drawing" : ""}`}>
           {drawing ? <><Icon name="pen" size={13} /> Drawing mode · click to add corners</>
-            : <><Icon name="satellite" size={13} /> Esri World Imagery · parcels colored by last result</>}
+            : <><Icon name="satellite" size={13} /> Satellite map · parcels colored by latest check</>}
         </div>
       </main>
 
@@ -278,10 +278,10 @@ function ParcelItem({ p, active, result, onClick }: { p: Parcel; active: boolean
 }
 
 const FLOW: { icon: "lock" | "satellite" | "hash" | "zap"; title: string; text: string }[] = [
-  { icon: "lock", title: "Lock", text: "The funder's payment is held in a Fiber hold invoice. Keepwood never holds the money, only the release key." },
-  { icon: "satellite", title: "Check", text: "Sentinel-2 NDVI against the same season last year, Sentinel-1 radar when it is cloudy, Landsat history." },
-  { icon: "hash", title: "Prove", text: "The Evidence Bundle hash is anchored on CKB before any money moves." },
-  { icon: "zap", title: "Pay or refund", text: "Verified: release the key and the steward is paid in seconds. Otherwise the funder is refunded at once." },
+  { icon: "lock", title: "Lock", text: "The funder's payout is locked in a Fiber hold invoice. Keepwood never holds the funds — only the release secret (preimage)." },
+  { icon: "satellite", title: "Check", text: "Sentinel-2 optical imagery against a 3-year seasonal baseline, Sentinel-1 radar during cloud cover, plus Landsat history." },
+  { icon: "hash", title: "Prove", text: "The SHA-256 hash of the verification report is anchored on CKB before any funds move." },
+  { icon: "zap", title: "Pay or refund", text: "Forest intact: reveal the release secret and the steward is paid in seconds. Otherwise the funder is refunded immediately." },
 ];
 
 function Intro({ presets, onPick, results }: { presets: Parcel[]; onPick: (id: string) => void; results: Record<string, string> }) {
@@ -308,7 +308,7 @@ function Intro({ presets, onPick, results }: { presets: Parcel[]; onPick: (id: s
       </section>
 
       <div className="stack-sm">
-        <div className="side__title" style={{ padding: 0 }}><span>Explore a control parcel</span></div>
+        <div className="side__title" style={{ padding: 0 }}><span>Explore a reference site</span></div>
         <div className="quick">
           {presets.map((p) => {
             const l = parcelLabel(p.name);

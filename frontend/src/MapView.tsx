@@ -103,7 +103,7 @@ const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 function markerHtml(x: Parcel, result: string | undefined) {
   const l = parcelLabel(x.name);
   const meta = [l.country, `${Math.round(x.area_ha).toLocaleString("en-US")} ha`].filter(Boolean).join(" · ");
-  const res = result ? RESULT_LABEL[result] ?? humanize(result) : x.kind === "preset" ? "No result yet" : "Your parcel";
+  const res = result ? RESULT_LABEL[result] ?? humanize(result) : x.kind === "preset" ? "Not checked yet" : "Your parcel";
   return `<span class="mk__pin">${TREE_SVG}</span><span class="mk__card"><span class="mk__title">${esc(l.title)}</span>` +
     `<span class="mk__meta">${esc(meta)}</span><span class="mk__res"><i></i>${esc(res)}</span></span><span class="mk__tail"></span><span class="mk__dot"></span>`;
 }
@@ -201,7 +201,7 @@ export default function MapView(p: Props) {
       if (mk.key !== key) {
         mk.el.innerHTML = markerHtml(x, r);
         mk.el.style.setProperty("--mk", resultColor(r, x.kind));
-        mk.el.setAttribute("aria-label", `${parcelLabel(x.name).title}: ${r ? RESULT_LABEL[r] ?? humanize(r) : "no result yet"}`);
+        mk.el.setAttribute("aria-label", `${parcelLabel(x.name).title}: ${r ? RESULT_LABEL[r] ?? humanize(r) : "not checked yet"}`);
         mk.marker.setLngLat(anchorPoint(x.geometry));
         mk.key = key;
       }

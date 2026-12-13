@@ -20,9 +20,11 @@ func (s *Store) AllPeriods(ctx context.Context) ([]*Period, error) {
 	return out, rows.Err()
 }
 
-// AllAnalyses returns every finished analysis, oldest period first.
+// AllAnalyses returns every finished analysis (without heavy overlay PNGs), oldest period first.
+const analysisStatsCols = `id,parcel_id,period_start,period_end,job,result,reason,bundle,bundle_sha256,'',anchor_tx,error,created_at,updated_at`
+
 func (s *Store) AllAnalyses(ctx context.Context) ([]*Analysis, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+analysisCols+` FROM analyses WHERE job='done' ORDER BY period_start, created_at`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+analysisStatsCols+` FROM analyses WHERE job='done' ORDER BY period_start, created_at`)
 	if err != nil {
 		return nil, err
 	}

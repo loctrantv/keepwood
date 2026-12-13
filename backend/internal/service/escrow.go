@@ -155,17 +155,21 @@ func (s *Service) RefundEscrow(ctx context.Context, e *store.Escrow) (string, er
 	if s.Escrow == nil {
 		return "", errors.New("escrow is not configured on this server")
 	}
-	if e.State != "active" || e.RefundTx == "" {
-		return "", fmt.Errorf("escrow is %s, nothing to refund", e.State)
-	}
 	escrowMu.Lock()
 	defer escrowMu.Unlock()
-	h, err := s.Escrow.Broadcast(ctx, []byte(e.RefundTx))
+	cur, err := s.Store.GetEscrow(ctx, e.ID)
 	if err != nil {
 		return "", err
 	}
-	e.State = "refunded"
-	_ = s.Store.SaveEscrow(ctx, e)
-	s.Store.AddEvent(ctx, e.ID, "refunded", fmt.Sprintf("%s returned to the funder (tx %s)", ckbFmt(e.CellCapacity-ckb.EscrowFee), h))
+	if cur.State != "active" || cur.RefundTx == "" {
+		return "", fmt.Errorf("escrow is %s, nothing to refund", cur.State)
+	}
+	h, err := s.Escrow.Broadcast(ctx, []byte(cur.RefundTx))
+	if err != nil {
+		return "", err
+	}
+	cur.State = "refunded"
+	_ = s.Store.SaveEscrow(ctx, cur)
+	s.Store.AddEvent(ctx, cur.ID, "refunded", fmt.Sprintf("%s returned to the funder (tx %s)", ckbFmt(cur.CellCapacity-ckb.EscrowFee), h))
 	return h, nil
 }

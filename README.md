@@ -13,10 +13,10 @@ Live demo: [UPDATE: URL]
 1. Keepwood creates a preimage and gives the steward its payment hash.
 2. The steward's node issues a Fiber hold invoice locked to that hash, in CKB or a testnet stablecoin (SUSD; RUSD is also supported).
 3. The funder pays through the Keepwood hub (funder -> hub -> steward). The payment is now locked in the channels; the steward cannot claim it yet.
-4. The worker analyzes the parcel for the period and returns an Evidence Bundle (canonical JSON).
+4. The analyzer checks the parcel for the period and returns a verification report (canonical Evidence Bundle JSON).
 5. Keepwood anchors `KWD1 + sha256(bundle)` in a CKB testnet cell.
-6. Verified Intact: Keepwood reveals the preimage and the steward settles the invoice (release).
-   Needs Review or Cloud Gap: the invoice is cancelled and the funder is refunded.
+6. Forest intact: Keepwood reveals the release secret (preimage) and the steward settles the invoice.
+   Forest loss flagged or No clear imagery: the invoice is cancelled and the funder is refunded.
 
 Keepwood never holds the money. It only decides whether to reveal the preimage, and the evidence behind that decision is anchored on CKB.
 
@@ -37,22 +37,22 @@ A Fiber hold lasts at most 14 days, so a funder who commits for many months lock
 
 - Sentinel-2 L2A median NDVI on a 10 m grid, against a baseline of the same season in the previous 3 years, so one dry or wet year does not look like forest loss. The optical rule decides only when at least 60% of the parcel is comparable with that baseline. Cloud and shadow masked by SCL with a 3 px buffer, thin haze masked by blue reflectance.
 - Tiles from the same day count as one observation; a pixel needs 2 cloud-free dates when 2 or more exist, so a single cloudy or flooded scene cannot fake forest loss.
-- Forest-loss pixel: baseline NDVI >= 0.75 and a drop >= 0.20. Needs Review if one loss patch is >= 5 ha or new forest loss is >= 2% of the standing forest.
+- Forest-loss pixel: baseline NDVI >= 0.75 and a drop >= 0.20. Flagged as Forest loss flagged (`needs_review`) if one loss patch is >= 5 ha or new forest loss is >= 2% of the standing forest.
 - Otherwise: Sentinel-1 RTC against the previous year, per-pixel VH drop >= 3 dB, same patch rule. Radar is compared only inside known forest: the baseline Sentinel-2 forest, or if the baseline was cloudy, the forest seen in the previous 365 days.
-- Earlier loss: flagged pixels stay out of the forest in later payout periods, so one clearing causes one refund. Optical flags are pending first: they are confirmed when the pixel is still low in 2 later observations (or after 180 days), and reverted as a false flag if the pixel returns to baseline NDVI within 180 days, because trees cannot regrow a closed canopy in months. Radar flags are confirmed at once. Confirmed loss is never counted back as forest (greening after a clearing is pasture or crops). Each Evidence Bundle lists the earlier periods used, reverted flags and a hash of the mask; the map shows it as the LOST layer.
+- Prior loss: flagged pixels stay out of the forest in later payout periods, so one clearing causes one refund. Optical flags are pending first: they are confirmed when the pixel is still low in 2 later observations (or after 180 days), and reverted as a false flag if the pixel returns to baseline NDVI within 180 days, because trees cannot regrow a closed canopy in months. Radar flags are confirmed at once. Confirmed loss is never counted back as forest (greening after a clearing is pasture or crops). Each verification report lists the earlier periods used, reverted flags and a hash of the mask; the map shows it as the `Prior loss` layer.
 - Tested and rejected: using radar to confirm optical loss. On the Altamira clearing VH fell by only 0.3–1.1 dB (felled trees stay on the ground for weeks), too close to seasonal change in intact forest, so it would have paid for a real clearing.
 - Landsat 2015 as long-term history. Carbon estimate: 708.3 tCO2e/ha (IPCC 2006 Tier 1, tropical rain forest).
 
 Calibration notes and control parcels: [docs/CONTROL_PARCELS.md](docs/CONTROL_PARCELS.md). Terms used across the project: [docs/GLOSSARY.md](docs/GLOSSARY.md).
 
-## Control parcels
+## Reference sites
 
 | Parcel | Boundary | Expected |
 |---|---|---|
-| Can Gio mangroves, Vietnam | OSM biosphere reserve, trimmed to dry-season forest (6,384 ha) | Verified Intact |
-| U Minh Thuong peat forest, Vietnam | OSM national park, melaleuca forest on peat ringed by canals and rice fields (7,995 ha) | Verified Intact |
-| Leuweung Sancang, Indonesia | OSM nature reserve, lowland coastal forest in West Java, sea part removed (2,161 ha) | Verified Intact |
-| Altamira clearing, Brazil | INPE DETER alert 26215 polygon buffered 450 m and smoothed (889 ha) | Needs Review from mid-2026 |
+| Can Gio mangroves, Vietnam | OSM biosphere reserve, trimmed to dry-season forest (6,384 ha) | Forest intact |
+| U Minh Thuong peat forest, Vietnam | OSM national park, melaleuca forest on peat ringed by canals and rice fields (7,995 ha) | Forest intact |
+| Leuweung Sancang, Indonesia | OSM nature reserve, lowland coastal forest in West Java, sea part removed (2,161 ha) | Forest intact |
+| Altamira clearing, Brazil | INPE DETER alert 26215 polygon buffered 450 m and smoothed (889 ha) | Forest loss flagged from mid-2026 |
 
 Users can also draw their own parcel (up to 12,000 ha) and analyze any period since 2018.
 

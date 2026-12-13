@@ -231,22 +231,22 @@ export const api = {
 };
 
 export const RESULT_LABEL: Record<string, string> = {
-  verified_intact: "Verified Intact",
-  verified_intact_radar: "Verified Intact (radar)",
-  needs_review: "Needs Review",
-  cloud_gap: "Cloud Gap",
+  verified_intact: "Forest intact",
+  verified_intact_radar: "Forest intact (radar)",
+  needs_review: "Forest loss flagged",
+  cloud_gap: "No clear imagery",
 };
 
 export const STATE_LABEL: Record<PeriodState, string> = {
   created: "Created",
   awaiting_invoice: "Waiting for steward invoice",
-  invoice_created: "Invoice issued",
-  funds_held: "Funds held",
-  analyzing: "Analyzing",
-  analyzed: "Analyzed",
-  anchored: "Anchored",
-  released: "Preimage released",
-  withheld: "Preimage withheld",
+  invoice_created: "Hold invoice issued",
+  funds_held: "Funds locked",
+  analyzing: "Checking satellite imagery",
+  analyzed: "Check complete",
+  anchored: "Proof anchored on CKB",
+  released: "Release secret published",
+  withheld: "Release secret withheld",
   settled: "Paid to steward",
   refunded: "Refunded to funder",
   failed: "Failed",
@@ -263,18 +263,18 @@ export const EVENT_LABEL: Record<string, string> = {
   ...STATE_LABEL,
   created: "Period created",
   awaiting_invoice: "Waiting for steward invoice",
-  hold_invoice: "Hold invoice",
-  invoice_created: "Invoice issued",
-  analysis_started: "Analysis started",
-  analysis_done: "Analysis done",
-  preimage_released: "Preimage released",
-  preimage_withheld: "Preimage withheld",
-  release_failed: "Release failed",
-  escrow_created: "Escrow created",
-  escrow_funded: "Escrow funded",
-  escrow_failed: "Escrow failed",
-  escrow_tranche: "Tranche released",
-  tranche_released: "Tranche released",
+  hold_invoice: "Hold invoice issued",
+  invoice_created: "Hold invoice issued",
+  analysis_started: "Satellite check started",
+  analysis_done: "Satellite check complete",
+  preimage_released: "Release secret published",
+  preimage_withheld: "Release secret withheld",
+  release_failed: "Escrow release failed",
+  escrow_created: "Budget escrow created",
+  escrow_funded: "Budget escrow funded",
+  escrow_failed: "Budget escrow failed",
+  escrow_tranche: "Monthly release sent",
+  tranche_released: "Monthly release sent",
   refund_presigned: "Refund tx pre-signed",
 };
 export const eventLabel = (kind: string) => EVENT_LABEL[kind] ?? humanize(kind);
@@ -287,11 +287,23 @@ export function stacItemUrl(collection: string, id: string) {
   return `https://planetarycomputer.microsoft.com/api/stac/v1/collections/${collection}/items/${id}`;
 }
 
-/** "Can Gio mangroves, Vietnam (intact control)" -> { title, country, role } */
+const ROLE_MAP: Record<string, string> = {
+  "intact control": "Intact site",
+  "loss control": "Clearing site",
+  "intact site": "Intact site",
+  "clearing site": "Clearing site",
+};
+
+/** "Can Gio mangroves, Vietnam (intact site)" -> { title, country, role } */
 export function parcelLabel(name: string) {
-  const [head, role = ""] = name.split(" (");
+  const [head, rawRole = ""] = name.split(" (");
   const i = head.lastIndexOf(", ");
-  return { title: i > 0 ? head.slice(0, i) : head, country: i > 0 ? head.slice(i + 2) : "", role: role.replace(")", "") };
+  const cleanRole = rawRole.replace(")", "");
+  return {
+    title: i > 0 ? head.slice(0, i) : head,
+    country: i > 0 ? head.slice(i + 2) : "",
+    role: ROLE_MAP[cleanRole.toLowerCase()] ?? cleanRole,
+  };
 }
 
 export const short = (h: string, n = 8) => (h && h.length > 2 * n + 2 ? `${h.slice(0, n + 2)}…${h.slice(-n)}` : h);

@@ -70,7 +70,7 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
 
   if (!items) return null;
   if (!items.length) {
-    return <div className="mt mt--empty"><Icon name="satellite" size={14} /> No analyzed months yet: run a payout period or “Analyze only” to build the timeline.</div>;
+    return <div className="mt mt--empty"><Icon name="satellite" size={14} /> No checks yet: run a payout period or “Check forest only” to build the timeline.</div>;
   }
   const go = (i: number) => { setPlaying(false); setIdx(Math.max(0, Math.min(items.length - 1, i))); };
 
@@ -108,7 +108,7 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
       </div>
 
       <div className="mt__readout" aria-live="polite">
-        <div className="mt__count">MONTH <b>{String(idx + 1).padStart(2, "0")}</b> / {String(items.length).padStart(2, "0")}</div>
+        <div className="mt__count">PERIOD <b>{String(idx + 1).padStart(2, "0")}</b> / {String(items.length).padStart(2, "0")}</div>
         <div className="mt__date">{cur ? `${MON[+cur.period_start.slice(5, 7) - 1]} ${cur.period_start.slice(0, 4)}` : "–"}</div>
         {cur && (
           <div className="mt__res">
@@ -119,23 +119,25 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
         )}
         {(() => {
           const o = shown && shown.id === cur?.id ? shown.overlay : undefined;
-          const note = !o ? "" : layers.ndvi && !o.ndvi_png ? "No NDVI: radar or cloud month"
-            : layers.loss && !o.loss_png && !(layers.prior && cur?.summary?.prior_loss_ha) ? "No new forest loss this month"
-            : cur?.summary?.prior_loss_ha ? `${cur.summary.prior_loss_ha} ha of earlier loss excluded` : "";
+          const note = !o ? "" : layers.ndvi && !o.ndvi_png ? "No NDVI layer: radar or cloudy period"
+            : layers.loss && !o.loss_png && !(layers.prior && cur?.summary?.prior_loss_ha) ? "No new forest loss this period"
+            : cur?.summary?.prior_loss_ha ? `${cur.summary.prior_loss_ha} ha of prior loss excluded` : "";
           return <div className="mt__note" title={note || undefined}>{note || "\u00a0"}</div>;
         })()}
       </div>
 
       <div className="mt__layers" role="group" aria-label="Map layers">
-        <button type="button" className={layers.loss ? "is-on" : ""} aria-pressed={layers.loss} onClick={() => layers.set("loss", !layers.loss)}>
-          <i className="sw sw--loss" />LOSS
+        <button type="button" className={layers.loss ? "is-on" : ""} aria-pressed={layers.loss} onClick={() => layers.set("loss", !layers.loss)}
+          title="New forest loss detected during this period">
+          <i className="sw sw--loss" />New loss
         </button>
-        <button type="button" className={layers.ndvi ? "is-on" : ""} aria-pressed={layers.ndvi} onClick={() => layers.set("ndvi", !layers.ndvi)}>
+        <button type="button" className={layers.ndvi ? "is-on" : ""} aria-pressed={layers.ndvi} onClick={() => layers.set("ndvi", !layers.ndvi)}
+          title="Vegetation greenness index (Normalized Difference Vegetation Index)">
           <i className="sw sw--ndvi" />NDVI
         </button>
         <button type="button" className={layers.prior ? "is-on" : ""} aria-pressed={layers.prior} onClick={() => layers.set("prior", !layers.prior)}
-          title="Forest confirmed lost in earlier months. It stays out of the forest; regrowth is not counted back.">
-          <i className="sw sw--prior" />LOST
+          title="Forest loss recorded in earlier periods; excluded from future checks">
+          <i className="sw sw--prior" />Prior loss
         </button>
       </div>
     </div>

@@ -77,7 +77,7 @@ Seed lịch sử bằng SUSD: `scripts/seed_periods.sh 2026 1 11 0.5 SUSD`.
 ## Node co-op (steward tự chạy node)
 
 ```bash
-FIBER_NODES=coop bash scripts/fiber/setup.sh          # tạo fiber/coop (RPC 8257, P2P 8258)
+FIBER_NODES="coop:8257:8258" bash scripts/fiber/setup.sh   # tạo fiber/coop (RPC 8257, P2P 8258)
 bin/ckbtool send -key data/anchor.key -to <địa chỉ L1 của coop> -ckb 1000
 python3 scripts/fiber/fiber.py connect                # rồi mở kênh hub -> coop (SUSD) như phần trên
 python3 scripts/fiber/coop_steward.py pubkey          # pubkey dùng làm steward_pubkey khi tạo kỳ

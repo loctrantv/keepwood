@@ -23,10 +23,11 @@ func New(url string) *Client {
 }
 
 type AnalyzeRequest struct {
-	AOI      json.RawMessage `json:"aoi"`
-	Start    string          `json:"start"`
-	End      string          `json:"end"`
-	ParcelID string          `json:"parcel_id"`
+	AOI           json.RawMessage `json:"aoi"`
+	Start         string          `json:"start"`
+	End           string          `json:"end"`
+	ParcelID      string          `json:"parcel_id"`
+	RecordHistory bool            `json:"record_history"`
 }
 
 type AnalyzeResult struct {

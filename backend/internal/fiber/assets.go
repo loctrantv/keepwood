@@ -33,13 +33,13 @@ func (s *Script) Molecule() ([]byte, error) {
 	const header = 16
 	total := header + 32 + 1 + 4 + len(args)
 	out := make([]byte, 0, total)
-	for _, v := range []int{total, header, header + 32, header + 33, len(args)} {
-		if v == len(args) {
-			out = append(out, code...)
-			out = append(out, ht)
-		}
-		out = binary.LittleEndian.AppendUint32(out, uint32(v))
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(total))
+	out = binary.LittleEndian.AppendUint32(out, uint32(header))
+	out = binary.LittleEndian.AppendUint32(out, uint32(header+32))
+	out = binary.LittleEndian.AppendUint32(out, uint32(header+33))
+	out = append(out, code...)
+	out = append(out, ht)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(args)))
 	return append(out, args...), nil
 }
 

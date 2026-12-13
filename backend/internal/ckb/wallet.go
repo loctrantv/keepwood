@@ -63,7 +63,9 @@ func (w *Wallet) SendCKB(ctx context.Context, to string, shannons uint64) (types
 	if err := b.AddOutputByAddress(to, shannons); err != nil {
 		return types.Hash{}, err
 	}
-	b.AddChangeOutputByAddress(w.Address)
+	if err := b.AddChangeOutputByAddress(w.Address); err != nil {
+		return types.Hash{}, err
+	}
 	tx, err := b.Build()
 	if err != nil {
 		return types.Hash{}, err

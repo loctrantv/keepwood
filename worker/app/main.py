@@ -40,6 +40,7 @@ class AnalyzeRequest(BaseModel):
     start: date
     end: date
     parcel_id: str | None = None
+    record_history: bool = True
     baseline_start: date | None = None
     baseline_end: date | None = None
     history_year: int | None = 2015
@@ -54,7 +55,7 @@ def analyze(req: AnalyzeRequest):
         raise HTTPException(400, "period is limited to 120 days")
     try:
         r = analyzer.analyze(req.aoi, req.start, req.end, req.baseline_start, req.baseline_end,
-                             req.history_year, req.parcel_id)
+                             req.history_year, req.parcel_id, record_history=req.record_history)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     b = r["bundle"]

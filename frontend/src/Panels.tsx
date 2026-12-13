@@ -118,6 +118,7 @@ export function ParcelPanel(props: {
   const cur = payable.find((a) => a.symbol === asset) ?? payable.find((a) => a.symbol !== "CKB") ?? payable[0];
   const maxAmt = cur?.max_per_period ?? 50;
   const [busy, setBusy] = useState<"" | "period" | "analysis">("");
+  useEffect(() => { if (amount > maxAmt) setAmount(maxAmt); }, [maxAmt, amount]);
 
   useEffect(() => { setPPage(0); setAPage(0); setRecent(null); setPeriods(null); setAnalyses(null); setTab("overview"); setEditing(false); }, [parcel.id]);
   useEffect(() => {
@@ -160,7 +161,8 @@ export function ParcelPanel(props: {
     return () => clearInterval(t);
   }, [working]);
 
-  const rangeErr = end < start ? "End date is before start date." : "";
+  const days = start && end ? (new Date(end).getTime() - new Date(start).getTime()) / 86400000 : 0;
+  const rangeErr = end <= start ? "End date must be after start date." : days > 120 ? "Period is limited to 120 days." : "";
   async function run(kind: "period" | "analysis") {
     if (rangeErr) return;
     setBusy(kind);
@@ -172,7 +174,7 @@ export function ParcelPanel(props: {
         props.onOpenPeriod(p.id);
       } else {
         await api.runAnalysis(parcel.id, start, end, false);
-        toast({ tone: "info", title: "Analysis queued", text: "Satellite scenes are being fetched. This takes 1–3 minutes." });
+        toast({ tone: "info", title: "Satellite check queued", text: "Fetching satellite imagery. This takes 1–3 minutes." });
         setTab("analyses");
         setAPage(0);
       }
@@ -192,10 +194,10 @@ export function ParcelPanel(props: {
 
   return (
     <div className="panel-body">
-      <Head eyebrow={`${isPreset ? "Control parcel" : "Your parcel"} · ${fmtHa(parcel.area_ha)}`} title={label.title}
+      <Head eyebrow={`${isPreset ? "Reference site" : "Your parcel"} · ${fmtHa(parcel.area_ha)}`} title={label.title}
         badge={<>
           {label.country && <Badge tone="neutral">{label.country}</Badge>}
-          {label.role && <Badge tone={label.role.includes("loss") ? "danger" : "success"}>{label.role}</Badge>}
+          {label.role && <Badge tone={label.role.toLowerCase().includes("loss") || label.role.toLowerCase().includes("clearing") ? "danger" : "success"}>{label.role}</Badge>}
           {!isPreset && <Badge tone="neutral" icon="pen">Drawn on map</Badge>}
         </>}>
         {parcel.note && <ClampText>{parcel.note}</ClampText>}
@@ -204,7 +206,7 @@ export function ParcelPanel(props: {
       <Tabs value={tab} onChange={setTab} items={[
         { value: "overview", label: "Overview" },
         { value: "payouts", label: "Payouts", count: periods?.total ?? 0 },
-        { value: "analyses", label: "Analyses", count: analyses?.total ?? 0 },
+        { value: "analyses", label: "Checks", count: analyses?.total ?? 0 },
         ...(escrow ? [{ value: "escrow" as const, label: "Escrow" }] : []),
       ]} />
 
@@ -234,9 +236,9 @@ export function ParcelPanel(props: {
             {rangeErr && !editing && <Alert tone="danger">{rangeErr}</Alert>}
             <div className="grid-2">
               <Button variant="primary" icon="zap" loading={busy === "period"} disabled={!!busy || !!rangeErr} onClick={() => run("period")}
-                title="Lock the payment in a Fiber hold invoice, check the parcel, then pay the steward or refund the funder">Run payout</Button>
+                title="Lock the payout in a Fiber hold invoice, check the forest, then pay the steward or refund the funder">Run payout</Button>
               <Button variant="outline" icon="satellite" loading={busy === "analysis"} disabled={!!busy || !!rangeErr} onClick={() => run("analysis")}
-                title="Check the parcel for this period without moving money">Analyze only</Button>
+                title="Check the forest for this period without locking funds">Check forest only</Button>
             </div>
             {err && <Alert tone="danger" title="Request failed" onClose={() => setErr("")}>{err}</Alert>}
           </Card>
@@ -245,8 +247,8 @@ export function ParcelPanel(props: {
             <button type="button" className="mini" onClick={() => setTab("escrow")}>
               <span className="mini__icon"><Icon name="lock" size={14} /></span>
               <span className="mini__main">
-                <b>Budget escrow · {escrow.released}/{escrow.months} months released</b>
-                <em>{escrow.balance_ckb.toFixed(2)} CKB still locked on CKB L1</em>
+                <b>Budget escrow · {escrow.released}/{escrow.months} monthly releases sent</b>
+                <em>{escrow.balance_ckb.toFixed(2)} CKB locked on CKB</em>
               </span>
               <Icon name="chevronRight" size={15} />
             </button>
@@ -275,7 +277,7 @@ export function ParcelPanel(props: {
           <Pagination page={pPage} pageSize={PAGE_SIZE} total={periods?.total ?? 0} onChange={goPage(setPPage)} busy={paging} />
           </>
         )
-      ) : aList.length === 0 && !analyses?.total ? <Empty icon="satellite" title="No analyses yet">Use "Analyze only" to check any period since 2018 without moving money.</Empty> : (
+      ) : aList.length === 0 && !analyses?.total ? <Empty icon="satellite" title="No checks yet">Use "Check forest only" to inspect any period since 2018 without locking funds.</Empty> : (
         <>
         <ul className={`rows ${paging ? "is-paging" : ""}`}>
           {aList.map((a) => (
@@ -325,27 +327,27 @@ function EscrowCard({ e }: { e: Escrow }) {
     finally { setBusy(false); }
   }
   return (
-    <Card title="Budget escrow" subtitle="2-of-2 multisig on CKB L1" icon="lock" tone="accent"
+    <Card title="Budget escrow" subtitle="2-of-2 multisig on CKB" icon="lock" tone="accent"
       actions={<Badge tone={st.tone} dot pulse={e.state === "funding"}>{st.label}</Badge>}>
       <div className="stack-sm">
-        <div className="row between small"><span className="dim">Months released</span><span className="mono">{e.released}/{e.months}</span></div>
-        <Segments total={e.months} done={e.released} label={`${e.released} of ${e.months} tranches released`} />
+        <div className="row between small"><span className="dim">Monthly releases</span><span className="mono">{e.released}/{e.months}</span></div>
+        <Segments total={e.months} done={e.released} label={`${e.released} of ${e.months} monthly releases sent`} />
       </div>
       <div className="grid-2">
         <Stat label="Locked now" value={e.balance_ckb.toFixed(2)} unit="CKB" sub={`of ${e.total_ckb.toFixed(2)} CKB`} />
         <Stat label="Per verified month" value={e.tranche_ckb} unit="CKB" sub={`refund after ${due.toISOString().slice(0, 10)}`} />
       </div>
       <div className="row gap wrap">
-        {e.has_refund_tx && <LinkButton variant="outline" size="sm" icon="download" href={api.refundTxUrl(e.id)} download>Refund tx (JSON)</LinkButton>}
+        {e.has_refund_tx && <LinkButton variant="outline" size="sm" icon="download" href={api.refundTxUrl(e.id)} download>Download refund tx (JSON)</LinkButton>}
         {e.state === "active" && past && <Button variant="secondary" size="sm" icon="refresh" loading={busy} onClick={refund}>Broadcast refund</Button>}
       </div>
-      <Disclosure title="Details">
+      <Disclosure title="On-chain details">
         <div className="disclosure-body">
           <KV items={[
-            ["Multisig", <Hash value={e.multisig_address} n={8} />],
-            e.cell_tx ? ["Escrow cell", <Tx hash={e.cell_tx} />] : null,
-            ["Refund lock", <>Block <span className="mono">{e.deadline_block.toLocaleString("en-US")}</span> <span className="muted">≈ {due.toISOString().slice(0, 16).replace("T", " ")} UTC</span></>],
-            ["Rule", "Pre-signed refund to the funder, valid only after the lock block. Unverified months release nothing."],
+            ["Multisig address", <Hash value={e.multisig_address} n={8} />],
+            e.cell_tx ? ["On-chain escrow", <Tx hash={e.cell_tx} />] : null,
+            ["Refund unlocks at", <>Block <span className="mono">{e.deadline_block.toLocaleString("en-US")}</span> <span className="muted">≈ {due.toISOString().slice(0, 16).replace("T", " ")} UTC</span></>],
+            ["Rule", "Pre-signed refund to the funder, valid on chain after the unlock block. Flagged or cloudy months release nothing."],
           ]} />
         </div>
       </Disclosure>
@@ -369,8 +371,8 @@ function cellStatus(p: Period): { cls: string; glyph: string; label: string } {
   const r = p.analysis?.result;
   if (p.state === "settled") return { cls: "good", glyph: "✓", label: r === "verified_intact_radar" ? "Paid · verified by radar" : "Paid · forest intact" };
   if (p.state === "refunded") return r === "cloud_gap"
-    ? { cls: "warning", glyph: "☁", label: "Refunded · cloud gap" }
-    : { cls: "critical", glyph: "!", label: "Refunded · forest loss" };
+    ? { cls: "warning", glyph: "☁", label: "Refunded · no clear imagery" }
+    : { cls: "critical", glyph: "!", label: "Refunded · forest loss flagged" };
   if (p.state === "failed") return { cls: "none", glyph: "×", label: "Failed" };
   return { cls: "none", glyph: "…", label: stateLabel(p.state) };
 }
@@ -408,8 +410,8 @@ export function Timeline({ periods, onOpen }: { periods: Period[]; onOpen: (id: 
         const i = rows.findIndex((p) => p.id === h.id);
         const sm = h.analysis?.summary;
         const facts = [`loss ${loss(h) ?? "–"} ha`,
-          sm?.clean_share != null && `${Math.round(sm.clean_share * 100)}% cloud-free`,
-          sm?.vh_change_db != null && `VH ${sm.vh_change_db} dB`].filter(Boolean).join(" · ");
+          sm?.clean_share != null && `${Math.round(sm.clean_share * 100)}% clear sky`,
+          sm?.vh_change_db != null && `radar ${sm.vh_change_db} dB`].filter(Boolean).join(" · ");
         const pos = (i + 0.5) / rows.length;
         return (
           <div className={`tl-tip ${pos < 0.25 ? "is-left" : pos > 0.75 ? "is-right" : ""}`} style={{ left: `${pos * 100}%` }} role="tooltip">
@@ -423,7 +425,7 @@ export function Timeline({ periods, onOpen }: { periods: Period[]; onOpen: (id: 
       <div className="tl-legend">
         <span><i style={{ background: "#0aac23" }} />✓ Paid</span>
         <span><i style={{ background: "#dc3c3d" }} />! Forest loss</span>
-        <span><i style={{ background: "#fbb315" }} />☁ Cloud Gap</span>
+        <span><i style={{ background: "#fbb315" }} />☁ No clear imagery</span>
         <span><i style={{ background: "#7cc4ff" }} />Loss (ha)</span>
       </div>
     </Card>
@@ -448,10 +450,10 @@ function EventLog({ events, dateOnly }: { events: { id: number; ts: string; kind
 // ---------------------------------------------------------------- period detail
 
 const STEPS: { state: PeriodState; label: string; sub: string; icon: IconName }[] = [
-  { state: "invoice_created", label: "Hold invoice", sub: "Steward node issues an invoice locked to Keepwood's hash", icon: "file" },
-  { state: "funds_held", label: "Funds held", sub: "Funder pays via the hub; money is locked in the route", icon: "lock" },
-  { state: "analyzed", label: "Satellite check", sub: "Sentinel-2 / Sentinel-1 / Landsat → Evidence Bundle", icon: "satellite" },
-  { state: "anchored", label: "Anchored on CKB", sub: "Bundle hash anchored on CKB testnet", icon: "hash" },
+  { state: "invoice_created", label: "Hold invoice", sub: "Steward node issues an invoice locked to the payment hash", icon: "file" },
+  { state: "funds_held", label: "Funds locked", sub: "Funder pays via the hub; funds stay locked in the channel", icon: "lock" },
+  { state: "analyzed", label: "Satellite check", sub: "Sentinel-2 optical / Sentinel-1 radar / Landsat → verification report", icon: "satellite" },
+  { state: "anchored", label: "Anchored on CKB", sub: "Report SHA-256 hash recorded on CKB testnet", icon: "hash" },
 ];
 const ORDER: PeriodState[] = ["created", "awaiting_invoice", "invoice_created", "funds_held", "analyzing", "analyzed", "anchored", "released", "withheld", "settled", "refunded"];
 
@@ -500,11 +502,11 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
           <li className={final ? (p.state === "settled" ? "done" : "done warn") : p.state === "failed" ? "fail" : ""}>
             <span className="dot">{p.state === "failed" ? <Icon name="x" size={12} /> : final ? <Icon name="check" size={12} /> : <Icon name="zap" size={11} />}</span>
             <div>
-              <div className="steps__label">{p.state === "settled" ? "Paid to steward" : p.state === "refunded" ? "Refunded to funder" : p.state === "released" ? "Preimage released" : p.state === "withheld" ? "Preimage withheld" : p.state === "failed" ? "Failed" : "Release or refund"}</div>
+              <div className="steps__label">{p.state === "settled" ? "Paid to steward" : p.state === "refunded" ? "Refunded to funder" : p.state === "released" ? "Release secret published" : p.state === "withheld" ? "Release secret withheld" : p.state === "failed" ? "Failed" : "Release or refund"}</div>
               <div className="steps__sub">
-                {p.state === "settled" ? "Keepwood revealed the preimage; the steward claimed the payment."
-                  : p.state === "refunded" ? "Invoice cancelled; the held payment returned to the funder at once."
-                  : "Verified → settle with the preimage · otherwise → cancel"}
+                {p.state === "settled" ? "Keepwood revealed the release secret (preimage); the steward settled the invoice."
+                  : p.state === "refunded" ? "Invoice cancelled; locked funds returned to the funder immediately."
+                  : "Forest intact → reveal release secret to settle · otherwise → cancel and refund"}
               </div>
             </div>
           </li>
@@ -514,23 +516,23 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
       {p.error && <Alert tone="danger" title="Period failed">{p.error}</Alert>}
 
       {a && a.job === "done" && (
-        <Card title="Evidence" icon="shield" onClick={() => onOpenAnalysis(a.id)} actions={<ResultBadge result={a.result} job={a.job} />}>
+        <Card title="Verification report" icon="shield" onClick={() => onOpenAnalysis(a.id)} actions={<ResultBadge result={a.result} job={a.job} />}>
           <p className="note">{a.reason}</p>
           <KV items={[
-            ["Bundle sha256", <Hash value={a.bundle_sha256} n={8} />],
-            a.anchor_tx ? ["Anchor tx", <Tx hash={a.anchor_tx} />] : null,
+            ["Report hash (SHA-256)", <Hash value={a.bundle_sha256} n={8} />],
+            a.anchor_tx ? ["CKB anchor tx", <Tx hash={a.anchor_tx} />] : null,
           ]} />
-          <div className="row gap small" style={{ color: "var(--accent)" }}>Open evidence &amp; verify <Icon name="arrowRight" size={14} /></div>
+          <div className="row gap small" style={{ color: "var(--accent)" }}>Open report &amp; verify <Icon name="arrowRight" size={14} /></div>
         </Card>
       )}
 
       {own && (
         <Alert tone={p.state === "withheld" ? "warning" : p.state === "settled" || p.state === "released" ? "success" : "info"} title="Steward runs its own Fiber node">
           {p.state === "awaiting_invoice" ? "Waiting for the steward's node to issue a hold invoice for this payment hash."
-            : p.state === "released" ? "Verified: Keepwood published the preimage. The steward's node settles the invoice itself."
-            : p.state === "withheld" ? "Not verified: Keepwood withholds the preimage. The steward's node cannot claim the payout; the funder is refunded."
-            : p.state === "settled" ? "The steward's node settled the invoice with the published preimage. Keepwood never held the steward's funds."
-            : "Only the node with the registered key can issue this period's invoice; Keepwood checks payee, amount and asset before paying."}
+            : p.state === "released" ? "Forest intact: Keepwood published the release secret (preimage). The steward's node settles the invoice itself."
+            : p.state === "withheld" ? "Check failed: Keepwood withheld the release secret (preimage). The steward's node cannot claim the payout; the funder is refunded."
+            : p.state === "settled" ? "The steward's node settled the invoice with the published release secret. Keepwood never held the steward's funds."
+            : "Only the node with the registered key can issue this period's invoice; Keepwood verifies payee, amount and asset before paying."}
         </Alert>
       )}
 
@@ -540,8 +542,8 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
           ["Route", <>funder → hub → {own ? "steward-run node" : "steward"} <span className="muted">· {p.asset === "CKB" ? "CKB channels" : `${p.asset} channels`}</span></>],
           own && p.steward_pubkey ? ["Steward node", <Hash value={p.steward_pubkey} n={8} />] : null,
           ["Payment hash", <Hash value={p.payment_hash} n={8} />],
-          ["Preimage", p.preimage ? <Hash value={p.preimage} n={8} /> : <span className="muted">{p.state === "withheld" ? "Withheld (not verified)" : "Secret until release"}</span>],
-          p.preimage ? ["Check", <span className="dim">sha256(preimage) = payment hash</span>] : null,
+          ["Release secret (preimage)", p.preimage ? <Hash value={p.preimage} n={8} /> : <span className="muted">{p.state === "withheld" ? "Withheld (check failed)" : "Hidden until verification passes"}</span>],
+          p.preimage ? ["Cryptographic link", <span className="dim">SHA-256(preimage) = payment hash</span>] : null,
         ]} />
       </Card>
 
@@ -576,7 +578,7 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
     const t = setTimeout(() => setTick((x) => x + 1), 3000);
     return () => clearTimeout(t);
   }, [a, anchoring]);
-  useEffect(() => { if (a?.anchor_tx) setAnchoring(false); }, [a?.anchor_tx]);
+  useEffect(() => { if (a?.anchor_tx || a?.error) setAnchoring(false); }, [a?.anchor_tx, a?.error]);
 
   if (err) return <ErrorState msg={err} />;
   if (!a) return <LoadingBlock />;
@@ -588,21 +590,21 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
 
   return (
     <div className="panel-body">
-      <Head eyebrow={`Evidence Bundle · ${b?.algo_version ?? "…"}`} title={range(a.period_start, a.period_end)} badge={<ResultBadge result={a.result} job={a.job} />}>
+      <Head eyebrow={`Verification report · ${b?.algo_version ?? "…"}`} title={range(a.period_start, a.period_end)} badge={<ResultBadge result={a.result} job={a.job} />}>
         {a.reason && <p>{a.reason}</p>}
       </Head>
-      {a.error && <Alert tone="danger" title="Analysis failed">{a.error}</Alert>}
-      {isBusyAnalysis(a) && <Alert tone="info" title="Analyzing satellite scenes">Fetching Sentinel-2 and Sentinel-1 from Planetary Computer. This page updates by itself.</Alert>}
+      {a.error && <Alert tone="danger" title={a.job === "done" ? "Anchor failed" : "Check failed"}>{a.error}</Alert>}
+      {isBusyAnalysis(a) && <Alert tone="info" title="Checking satellite imagery">Fetching Sentinel-2 optical and Sentinel-1 radar imagery from Planetary Computer. This page updates automatically.</Alert>}
 
       {s2 && (
         <>
           <div className="grid-2">
-            <Stat label="Cloud-free pixels" value={pct(s2.clean_share)} />
-            <Stat label="Forest (baseline)" value={fmtHa(s2.baseline_forest_ha)} sub={b?.prior_loss?.ha ? `${fmtHa(b.prior_loss.ha)} of earlier loss excluded` : undefined} />
+            <Stat label="Clear-sky coverage" value={pct(s2.clean_share)} />
+            <Stat label="Baseline forest" value={fmtHa(s2.baseline_forest_ha)} sub={b?.prior_loss?.ha ? `${fmtHa(b.prior_loss.ha)} prior loss excluded` : "3-year seasonal median"} />
             {s1?.loss_ha != null
               ? <Stat label="Forest loss (radar)" value={fmtHa(s1.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s1.largest_patch_ha ?? 0)}`} />
               : <Stat label="Forest loss" value={fmtHa(s2.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s2.largest_patch_ha ?? 0)}`} />}
-            <Stat label="Median NDVI" value={s2.median_ndvi?.toFixed(2) ?? "–"} sub={`baseline ${s2.baseline_median_ndvi?.toFixed(2) ?? "–"}`} />
+            <Stat label="Median NDVI" value={s2.median_ndvi?.toFixed(2) ?? "–"} sub={`3-yr baseline ${s2.baseline_median_ndvi?.toFixed(2) ?? "–"}`} />
           </div>
           {(b?.prior_loss?.reverted ?? []).length > 0 && (
             <Alert tone="info" title="Earlier flag reverted">
@@ -612,9 +614,9 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
           )}
           <Card title="Map layers" icon="layers">
             <div className="stack-sm">
-              <Switch checked={layers.loss} onChange={(v) => layers.set("loss", v)} label={<span className="row gap"><span className="swatch" /> New forest loss</span>} description="Pixels that crossed the forest-loss thresholds this period" />
-              <Switch checked={layers.ndvi} onChange={(v) => layers.set("ndvi", v)} label="NDVI layer" description="Vegetation index of the period composite" />
-              <Switch checked={layers.prior} onChange={(v) => layers.set("prior", v)} label={<span className="row gap"><span className="swatch swatch--prior" /> Earlier loss</span>} description="Confirmed in earlier months; stays out of the forest, regrowth is not counted back" />
+              <Switch checked={layers.loss} onChange={(v) => layers.set("loss", v)} label={<span className="row gap"><span className="swatch" /> New forest loss</span>} description="Pixels that crossed forest-loss thresholds in this period" />
+              <Switch checked={layers.ndvi} onChange={(v) => layers.set("ndvi", v)} label="Vegetation index (NDVI)" description="Canopy greenness of the period composite" />
+              <Switch checked={layers.prior} onChange={(v) => layers.set("prior", v)} label={<span className="row gap"><span className="swatch swatch--prior" /> Prior loss</span>} description="Loss recorded in earlier periods; excluded from standing forest" />
             </div>
           </Card>
         </>
@@ -629,48 +631,48 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
           </div>
           <p className="note">
             {fmtHa(b.carbon_estimate.forest_ha)} × {b.carbon_estimate.tco2e_per_ha} tCO2e/ha ({b.carbon_estimate.method}: {b.carbon_estimate.agb_t_dm_per_ha} t biomass/ha,
-            root ratio {b.carbon_estimate.root_shoot_ratio}, carbon fraction {b.carbon_estimate.carbon_fraction}). Default factors, not measured on site;
+            root-to-shoot ratio {b.carbon_estimate.root_shoot_ratio}, carbon fraction {b.carbon_estimate.carbon_fraction}). Default factors, not measured on site;
             other forest types differ. For net-zero programs this is a contribution to forest protection, not an offset.
           </p>
         </Card>
       )}
 
       {b && (
-        <Card title="Satellite sources" icon="satellite" subtitle={(b.baseline.optical_windows?.length ?? 1) > 1 ? `Baseline: same season in ${b.baseline.optical_windows!.map((w) => w[0].slice(0, 4)).join(", ")} (optical), ${b.baseline.start.slice(0, 4)} (radar)` : `Baseline ${range(b.baseline.start, b.baseline.end)} · same season, previous year`}>
+        <Card title="Satellite imagery" icon="satellite" subtitle={(b.baseline.optical_windows?.length ?? 1) > 1 ? `Baseline: same season in ${b.baseline.optical_windows!.map((w) => w[0].slice(0, 4)).join(", ")} (optical), ${b.baseline.start.slice(0, 4)} (radar)` : `Baseline ${range(b.baseline.start, b.baseline.end)} · same season, previous year`}>
           <div className="stack-sm">
-            <SceneList title="Sentinel-2 L2A · period" coll="sentinel-2-l2a" items={s2?.period_items ?? []} />
-            <SceneList title="Sentinel-2 L2A · baseline" coll="sentinel-2-l2a" items={s2?.baseline_items ?? []} />
-            {s1 && <SceneList title="Sentinel-1 RTC · period" coll="sentinel-1-rtc" items={s1.period_items} />}
+            <SceneList title="Sentinel-2 optical · period" coll="sentinel-2-l2a" items={s2?.period_items ?? []} />
+            <SceneList title="Sentinel-2 optical · baseline" coll="sentinel-2-l2a" items={s2?.baseline_items ?? []} />
+            {s1 && <SceneList title="Sentinel-1 radar · period" coll="sentinel-1-rtc" items={s1.period_items} />}
           </div>
           {s1 && (
             <p className="note">
-              Sentinel-1 radar (optical too cloudy): median VH {s1.vh_db ?? "–"} dB vs {s1.baseline_vh_db ?? "–"} dB.
+              Sentinel-1 radar fallback (optical too cloudy): median VH backscatter {s1.vh_db ?? "–"} dB vs {s1.baseline_vh_db ?? "–"} dB baseline.
               {s1.loss_ha != null && <> Pixels dropping ≥ {b.thresholds.vh_drop_db} dB: {fmtHa(s1.loss_ha)}, largest patch {fmtHa(s1.largest_patch_ha ?? 0)}.</>}
             </p>
           )}
-          {ls && <p className="note">Landsat {ls.year} history: {fmtHa(ls.forest_ha)} forest ({ls.items.length} scenes)</p>}
-          <Disclosure title="Thresholds">
+          {ls && <p className="note">Landsat {ls.year} reference: {fmtHa(ls.forest_ha)} forest ({ls.items.length} scenes)</p>}
+          <Disclosure title="Detection thresholds (JSON)">
             <pre className="codeblock">{JSON.stringify(b.thresholds, null, 2)}</pre>
           </Disclosure>
         </Card>
       )}
 
       {a.job === "done" && (
-        <Card title="Anchor on CKB" icon="hash" actions={a.anchor_tx ? <Badge tone="success" icon="check">Anchored</Badge> : <Badge tone="neutral">Not anchored</Badge>}>
+        <Card title="On-chain proof (CKB)" icon="hash" actions={a.anchor_tx ? <Badge tone="success" icon="check">Anchored</Badge> : <Badge tone="neutral">Not anchored</Badge>}>
           <KV items={[
-            ["Bundle sha256", <Hash value={a.bundle_sha256} n={10} />],
-            a.anchor_tx ? ["Transaction", <Tx hash={a.anchor_tx} />] : null,
-            a.anchor_tx ? ["Cell data", <span className="mono dim">"KWD1" + bundle hash</span>] : null,
+            ["Report hash (SHA-256)", <Hash value={a.bundle_sha256} n={10} />],
+            a.anchor_tx ? ["CKB transaction", <Tx hash={a.anchor_tx} />] : null,
+            a.anchor_tx ? ["On-chain payload", <span className="mono dim">"KWD1" + report SHA-256</span>] : null,
           ]} />
           <div className="row gap wrap">
             {!a.anchor_tx && (
               <Button variant="primary" icon="hash" loading={anchoring} onClick={async () => {
                 setAnchoring(true);
-                try { await api.anchor(a.id); setTick((x) => x + 1); toast({ tone: "info", title: "Anchoring", text: "Waiting for the CKB transaction to commit (~30 s)." }); }
+                try { await api.anchor(a.id); setTick((x) => x + 1); toast({ tone: "info", title: "Anchoring on CKB", text: "Waiting for the CKB transaction to commit (~30 s)." }); }
                 catch (e) { toast({ tone: "danger", title: "Anchor failed", text: (e as Error).message }); setAnchoring(false); }
               }}>{anchoring ? "Anchoring…" : "Anchor on CKB testnet"}</Button>
             )}
-            <LinkButton variant="outline" icon="download" href={`${API_URL}/api/analyses/${a.id}/bundle`} download>Bundle JSON</LinkButton>
+            <LinkButton variant="outline" icon="download" href={`${API_URL}/api/analyses/${a.id}/bundle`} download>Evidence bundle (JSON)</LinkButton>
           </div>
         </Card>
       )}
@@ -723,27 +725,27 @@ function VerifyBox({ analysis }: { analysis: Analysis }) {
 
   return (
     <Card title="Verify independently" icon="shield" tone="accent"
-      subtitle="Your browser hashes the bundle and reads the anchor from a public CKB node (CCC). Keepwood's server is not trusted.">
+      subtitle="Your browser hashes the report locally and reads the anchor transaction directly from a public CKB node (via CCC), without trusting Keepwood's server.">
       <div className="grid-2">
         <Button variant="primary" icon="shield" loading={busy === "api"} disabled={!!busy} onClick={async () => {
           setBusy("api");
           try { await run(await api.bundleBytes(analysis.id)); } catch (e) { setErr((e as Error).message); setBusy(""); }
-        }}>Verify bundle</Button>
-        <FileButton accept="application/json,.json" onFile={async (f) => { setBusy("file"); await run(new Uint8Array(await f.arrayBuffer())); }}>Verify a file</FileButton>
+        }}>Verify report</Button>
+        <FileButton accept="application/json,.json" onFile={async (f) => { setBusy("file"); await run(new Uint8Array(await f.arrayBuffer())); }}>Verify local file</FileButton>
       </div>
       {err && <Alert tone="danger" title="Verification error">{err}</Alert>}
       {res && (
         <ul className="checks">
-          <li className="ok"><Icon name="check" size={16} /><span>sha256 computed in your browser: <Hash value={res.localHash} n={8} /></span></li>
+          <li className="ok"><Icon name="check" size={16} /><span>SHA-256 computed in browser: <Hash value={res.localHash} n={8} /></span></li>
           <li className={res.txFound ? "ok" : "bad"}><Icon name={res.txFound ? "check" : "x"} size={16} />
             <span>{res.txFound ? `Transaction found on CKB testnet (${res.txStatus}${res.blockNumber ? `, block ${res.blockNumber}` : ""})` : "Transaction not found"}</span></li>
           <li className={res.outputIndex >= 0 ? "ok" : "bad"}><Icon name={res.outputIndex >= 0 ? "check" : "x"} size={16} />
-            <span>{res.outputIndex >= 0 ? `Output #${res.outputIndex} data = "KWD1" + this exact hash` : "No output carries this hash: the file differs from what was anchored"}</span></li>
+            <span>{res.outputIndex >= 0 ? `Output #${res.outputIndex} matches "KWD1" + this exact hash` : "No output matches this hash: the file differs from what was anchored"}</span></li>
         </ul>
       )}
       {res && (res.match
-        ? <Alert tone="success" title="Verified">This evidence was committed on chain before the payout decision.</Alert>
-        : <Alert tone="danger" title="Not verified">The file or transaction does not match the anchored evidence.</Alert>)}
+        ? <Alert tone="success" title="Verified">This verification report was committed on chain before any payout decision.</Alert>
+        : <Alert tone="danger" title="Not verified">The file or transaction does not match the anchored proof.</Alert>)}
     </Card>
   );
 }
@@ -761,7 +763,7 @@ export function NetworkPanel({ status }: { status: Status | null }) {
   return (
     <div className="panel-body">
       <Head eyebrow="Fiber Network · CKB testnet" title="Payment route">
-        <p>Real fnn v0.10.1 nodes. Keepwood runs them for the demo; in production the funder and steward run their own.</p>
+        <p>Live Fiber Network nodes (fnn v0.10.1). Keepwood runs them for this demo; in production, funders and stewards run their own.</p>
       </Head>
 
       <div className="route">
@@ -783,9 +785,9 @@ export function NetworkPanel({ status }: { status: Status | null }) {
                     const cs = chs(legs[i][0], legs[i][1]);
                     if (!cs.length) return <span className="muted small">No channel</span>;
                     return symbols.flatMap((sym) => cs.filter((c) => c.asset === sym).map((c) => (
-                      <span key={c.channel_id} className="route__ch">
+                      <span key={c.channel_id} className="route__ch" title="Outbound (local) vs inbound (remote) channel balance">
                         <Icon name={c.asset === "CKB" ? "hash" : "coins"} size={12} />
-                        {c.local.toFixed(2)} ⇄ {c.remote.toFixed(2)} {c.asset}
+                        out {c.local.toFixed(2)} ⇄ in {c.remote.toFixed(2)} {c.asset}
                         {c.state !== "ChannelReady" && <Badge tone="warning">{humanize(c.state)}</Badge>}
                       </span>
                     )));
@@ -805,7 +807,7 @@ export function NetworkPanel({ status }: { status: Status | null }) {
         </Card>
       )}
 
-      <Card title="Anchor wallet" icon="hash" subtitle="Capacity is reused; each anchor only pays the tx fee">
+      <Card title="Anchor wallet" icon="hash" subtitle="CKB deposit is reused; each anchor only pays the transaction fee">
         {status.anchor ? (
           <KV items={[
             ["Address", <Hash value={status.anchor.address} n={10} />],
@@ -817,15 +819,15 @@ export function NetworkPanel({ status }: { status: Status | null }) {
       {status.escrow && (
         <Card title="Budget escrow" icon="lock" subtitle={status.escrow.script}>
           <KV items={[
-            ["Multisig", <Hash value={status.escrow.multisig} n={10} />],
+            ["Multisig address", <Hash value={status.escrow.multisig} n={10} />],
             ["Funder wallet", <Hash value={status.escrow.funder} n={10} />],
-            ["Tranches to", <Hash value={status.escrow.payout} n={10} />],
+            ["Releases sent to", <Hash value={status.escrow.payout} n={10} />],
           ]} />
         </Card>
       )}
 
-      <Card title="Satellite worker" icon="cpu" actions={<Badge tone={status.worker_ok ? "success" : "danger"} dot>{status.worker_ok ? "Online" : "Offline"}</Badge>}>
-        <p className="note">Microsoft Planetary Computer STAC: Sentinel-2 L2A, Sentinel-1 RTC, Landsat C2 L2.</p>
+      <Card title="Satellite analyzer" icon="cpu" actions={<Badge tone={status.worker_ok ? "success" : "danger"} dot>{status.worker_ok ? "Online" : "Offline"}</Badge>}>
+        <p className="note">Microsoft Planetary Computer STAC: Sentinel-2 optical, Sentinel-1 radar, Landsat history.</p>
       </Card>
     </div>
   );

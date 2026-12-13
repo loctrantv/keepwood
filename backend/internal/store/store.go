@@ -236,8 +236,8 @@ func (s *Store) FailStale(ctx context.Context) error {
 		return err
 	}
 	// Periods waiting on the steward's own node survive a restart (the service resumes watching them).
-	_, err := s.db.ExecContext(ctx, `UPDATE periods SET error='interrupted by restart', updated_at=?
-		WHERE state NOT IN ('settled','refunded','failed','awaiting_invoice','released','withheld') AND error=''`, now())
+	_, err := s.db.ExecContext(ctx, `UPDATE periods SET state='failed', error='interrupted by restart', updated_at=?
+		WHERE state NOT IN ('settled','refunded','failed','awaiting_invoice','released','withheld')`, now())
 	return err
 }
 
@@ -289,6 +289,18 @@ func (s *Store) SavePeriod(ctx context.Context, p *Period) error {
 		error=?,updated_at=? WHERE id=?`, p.State, p.PaymentHash, p.Preimage, p.Invoice, p.AnalysisID, p.Error,
 		p.UpdatedAt, p.ID)
 	return err
+}
+
+// ClaimOwnNodeInvoice atomically moves an own_node period from awaiting_invoice to invoice_created.
+// Returns false if another caller already submitted an invoice or the period is no longer awaiting one.
+func (s *Store) ClaimOwnNodeInvoice(ctx context.Context, id, invoice string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE periods SET state='invoice_created', invoice=?, updated_at=?
+		WHERE id=? AND steward_mode='own_node' AND state='awaiting_invoice'`, invoice, now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 func (s *Store) GetPeriod(ctx context.Context, id string) (*Period, error) {
