@@ -6,11 +6,12 @@ Base: `http://<server>:8790`. CORS theo `KW_CORS_ORIGINS`. Các lệnh POST gi�
 |---|---|---|
 | GET | `/health` | Kiểm tra sống |
 | GET | `/api/status` | 3 node Fiber, kênh và số dư theo tài sản (`asset`, `local`, `remote`), `assets` (CKB/SUSD/RUSD, `route_ready` khi cả tuyến funder → hub → steward có kênh sẵn sàng), ví anchor, worker |
+| GET | `/api/admin/verify` | Kiểm tra `X-Admin-Token` (dùng bởi trang quản trị ẩn `/#manage`) |
 | GET | `/api/parcels` | Danh sách khu (preset trước, kèm `geometry`, số lượt kiểm/kỳ và kết quả mới nhất) |
 | POST | `/api/parcels` | `{name, note?, source?, geometry}` GeoJSON Polygon/MultiPolygon/Feature, 1–12.000 ha |
 | GET | `/api/parcels/{id}` | Một khu |
-| PATCH | `/api/parcels/{id}` | Cập nhật `{name?, note?, geometry?}` (khu preset cần `X-Admin-Token`) |
-| DELETE | `/api/parcels/{id}` | Xoá khu cùng lịch sử kiểm/kỳ (từ chối nếu còn escrow đang hoạt động hoặc kỳ đang chạy; khu preset cần `X-Admin-Token`) |
+| PATCH | `/api/parcels/{id}` | Cần `X-Admin-Token`. Cập nhật `{name?, note?, geometry?}` |
+| DELETE | `/api/parcels/{id}` | Cần `X-Admin-Token`. Xoá khu cùng lịch sử kiểm/kỳ (từ chối nếu còn escrow đang hoạt động hoặc kỳ đang chạy) |
 | POST | `/api/parcels/{id}/reset` | Cần `X-Admin-Token`. Xoá toàn bộ kết quả kiểm, kỳ thanh toán và `data/loss` của khu để phân tích lại từ đầu |
 | GET/POST | `/api/parcels/{id}/analyses` | Danh sách / chạy phân tích `{start, end, anchor}` (≤ 120 ngày). Trả 202, job chạy nền |
 | GET | `/api/analyses/{id}` | Kết quả + `bundle` + `overlay` (PNG NDVI và vùng mất rừng, `bounds` [w,s,e,n]) |

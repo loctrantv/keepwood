@@ -1,21 +1,31 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import maplibregl, { GeoJSONSource, ImageSource, LngLatBoundsLike, Map as MLMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { RESULT_LABEL, humanize, parcelLabel } from "./api";
 import type { Geometry, Overlay, Parcel } from "./api";
+import { LngLat, fmtCoord } from "./geo";
+import { Icon } from "./ui";
+
+export type Basemap = "satellite" | "hybrid" | "dark";
 
 interface Props {
   parcels: Parcel[];
   selectedId: string | null;
   resultByParcel: Record<string, string>;
   overlay: Overlay | null;
+  overlayOpacity: number;
   showNdvi: boolean;
   showLoss: boolean;
   showPrior: boolean;
   drawing: boolean;
-  draftPoints: [number, number][];
+  drawClosed: boolean;
+  draftPoints: LngLat[];
   onSelect: (id: string) => void;
-  onDraftPoint: (p: [number, number]) => void;
+  onStartDraw: () => void;
+  onDraftPoint: (p: LngLat) => void;
+  onUpdateDraftPoint: (index: number, p: LngLat) => void;
+  onRemoveDraftPoint: (index: number) => void;
+  onCloseDraft: () => void;
 }
 
 const STYLE: maplibregl.StyleSpecification = {
@@ -28,12 +38,30 @@ const STYLE: maplibregl.StyleSpecification = {
       maxzoom: 18,
       attribution: "Imagery © Esri, Maxar, Earthstar Geographics",
     },
+    darkbase: {
+      type: "raster",
+      tiles: ["https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png", "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: "© OpenStreetMap · © CARTO",
+    },
+    labels: {
+      type: "raster",
+      tiles: ["https://a.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}@2x.png", "https://b.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}@2x.png"],
+      tileSize: 256,
+      maxzoom: 19,
+    },
   },
-  layers: [{ id: "imagery", type: "raster", source: "imagery" }],
+  layers: [
+    { id: "imagery", type: "raster", source: "imagery" },
+    { id: "darkbase", type: "raster", source: "darkbase", layout: { visibility: "none" } },
+  ],
 };
 
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 const BLANK_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const NEAR_ZOOM = 8;
+const SNAP_PX = 16;
 
 function bboxOf(g: Geometry): [number, number, number, number] {
   const b = [180, 90, -180, -90] as [number, number, number, number];
@@ -49,7 +77,6 @@ function bboxOf(g: Geometry): [number, number, number, number] {
 
 type Ring = [number, number][];
 
-/** Outer rings of a Polygon or MultiPolygon. */
 function outerRings(g: Geometry): Ring[] {
   const c = g.coordinates as unknown;
   if (g.type === "Polygon") return [(c as Ring[])[0]];
@@ -57,7 +84,6 @@ function outerRings(g: Geometry): Ring[] {
   return [];
 }
 
-/** A point inside the polygon, near its middle: the midpoint of the widest inside span on a few horizontal scan lines. */
 function anchorPoint(g: Geometry): [number, number] {
   const b = bboxOf(g);
   const rings = outerRings(g);
@@ -73,7 +99,6 @@ function anchorPoint(g: Geometry): [number, number] {
       }
       xs.sort((a, c) => a - c);
       for (let k = 0; k + 1 < xs.length; k += 2) {
-        // prefer spans near the middle line: penalize off-center scan lines a little
         const w = (xs[k + 1] - xs[k]) * (1 - Math.abs(f - 0.5));
         if (w > bestW) { bestW = w; best = [(xs[k] + xs[k + 1]) / 2, y]; }
       }
@@ -86,8 +111,6 @@ const corners = (b: [number, number, number, number]): [[number, number], [numbe
   [b[0], b[3]], [b[2], b[3]], [b[2], b[1]], [b[0], b[1]],
 ];
 
-const NEAR_ZOOM = 8; // from this zoom every marker shows its full label
-
 const TREE_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 6 11h3l-4 6h14l-4-6h3zM12 17v4"/></svg>`;
 
 function resultColor(result: string | undefined, kind: string) {
@@ -99,7 +122,6 @@ function resultColor(result: string | undefined, kind: string) {
 
 const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-/** Marker element: a pin that opens into a label card (name, country · area, last result). */
 function markerHtml(x: Parcel, result: string | undefined) {
   const l = parcelLabel(x.name);
   const meta = [l.country, `${Math.round(x.area_ha).toLocaleString("en-US")} ha`].filter(Boolean).join(" · ");
@@ -108,69 +130,195 @@ function markerHtml(x: Parcel, result: string | undefined) {
     `<span class="mk__meta">${esc(meta)}</span><span class="mk__res"><i></i>${esc(res)}</span></span><span class="mk__tail"></span><span class="mk__dot"></span>`;
 }
 
+const BASEMAPS: { id: Basemap; label: string }[] = [
+  { id: "satellite", label: "Satellite" },
+  { id: "hybrid", label: "Hybrid" },
+  { id: "dark", label: "Dark" },
+];
+
 export default function MapView(p: Props) {
   const el = useRef<HTMLDivElement>(null);
+  const coordRef = useRef<HTMLSpanElement>(null);
+  const zoomRef = useRef<HTMLSpanElement>(null);
   const map = useRef<MLMap | null>(null);
   const ready = useRef(false);
   const markers = useRef(new Map<string, { marker: maplibregl.Marker; el: HTMLButtonElement; key: string }>());
+  const vertexMarkers = useRef<maplibregl.Marker[]>([]);
+  const cursorPt = useRef<LngLat | null>(null);
+  const snapClose = useRef(false);
   const cb = useRef(p);
   cb.current = p;
 
+  const [basemap, setBasemap] = useState<Basemap>("hybrid");
+  const [bmOpen, setBmOpen] = useState(false);
+
+  function updatePreview(pt: LngLat | null) {
+    const m = map.current;
+    if (!m || !ready.current) return;
+    const src = m.getSource("draft-preview") as GeoJSONSource | undefined;
+    if (!src) return;
+    const { drawing, drawClosed, draftPoints } = cb.current;
+    if (!drawing || drawClosed || !pt || draftPoints.length === 0) {
+      src.setData(EMPTY);
+      snapClose.current = false;
+      vertexMarkers.current[0]?.getElement().classList.remove("is-snap");
+      return;
+    }
+    let target = pt;
+    let snapped = false;
+    if (draftPoints.length >= 3) {
+      const a = m.project(draftPoints[0]);
+      const b = m.project(pt);
+      if (Math.hypot(a.x - b.x, a.y - b.y) <= SNAP_PX) {
+        target = draftPoints[0];
+        snapped = true;
+      }
+    }
+    snapClose.current = snapped;
+    vertexMarkers.current[0]?.getElement().classList.toggle("is-snap", snapped);
+    const feats: GeoJSON.Feature[] = [
+      { type: "Feature", geometry: { type: "LineString", coordinates: [draftPoints[draftPoints.length - 1], target] }, properties: {} },
+    ];
+    if (draftPoints.length >= 2) {
+      const ring = [...draftPoints, ...(snapped ? [] : [target]), draftPoints[0]];
+      feats.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [ring] }, properties: {} });
+      if (!snapped) {
+        feats.push({ type: "Feature", geometry: { type: "LineString", coordinates: [target, draftPoints[0]] }, properties: { closing: true } });
+      }
+    }
+    src.setData({ type: "FeatureCollection", features: feats });
+  }
+
   useEffect(() => {
-    const m = new maplibregl.Map({ container: el.current!, style: STYLE, center: [108, 2], zoom: 3.6, attributionControl: { compact: true } });
-    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    const m = new maplibregl.Map({
+      container: el.current!,
+      style: STYLE,
+      center: [108, 2],
+      zoom: 3.6,
+      attributionControl: { compact: true },
+    });
     m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
-    // the map is hidden while the Impact page is open: resize when its box changes
     const ro = new ResizeObserver(() => m.resize());
     ro.observe(el.current!);
     m.once("remove", () => ro.disconnect());
-    const zoomClass = () => el.current?.classList.toggle("map--near", m.getZoom() >= NEAR_ZOOM);
-    m.on("zoom", zoomClass);
-    zoomClass();
+
+    const syncHud = () => {
+      el.current?.classList.toggle("map--near", m.getZoom() >= NEAR_ZOOM);
+      if (zoomRef.current) zoomRef.current.textContent = `Z ${m.getZoom().toFixed(1)}`;
+      if (coordRef.current && !cursorPt.current) {
+        const c = m.getCenter();
+        coordRef.current.textContent = fmtCoord(c.lng, c.lat);
+      }
+    };
+    m.on("zoom", syncHud);
+    m.on("move", syncHud);
+    syncHud();
+
+    m.on("mousemove", (e) => {
+      const pt: LngLat = [+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)];
+      cursorPt.current = pt;
+      if (coordRef.current) coordRef.current.textContent = fmtCoord(pt[0], pt[1]);
+      if (cb.current.drawing && !cb.current.drawClosed) updatePreview(pt);
+    });
+    m.on("mouseout", () => {
+      cursorPt.current = null;
+      updatePreview(null);
+    });
+
     m.on("load", () => {
       m.addSource("parcels", { type: "geojson", data: EMPTY });
       m.addSource("ndvi", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
       m.addSource("prior", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
       m.addSource("loss", { type: "image", url: BLANK_PNG, coordinates: corners([0, 0, 0.001, 0.001]) });
       m.addSource("draft", { type: "geojson", data: EMPTY });
-      m.addLayer({ id: "ndvi", type: "raster", source: "ndvi", paint: { "raster-opacity": 0.6, "raster-resampling": "nearest" } });
+      m.addSource("draft-preview", { type: "geojson", data: EMPTY });
+
+      m.addLayer({ id: "ndvi", type: "raster", source: "ndvi", paint: { "raster-opacity": 0.65, "raster-resampling": "nearest" } });
       m.addLayer({ id: "prior", type: "raster", source: "prior", paint: { "raster-opacity": 0.85, "raster-resampling": "nearest" } });
       m.addLayer({ id: "loss", type: "raster", source: "loss", paint: { "raster-opacity": 0.95, "raster-resampling": "nearest" } });
+
+      // Crisp double-stroke parcel boundaries for legibility against bright canopy and dark water
       m.addLayer({
         id: "parcel-fill", type: "fill", source: "parcels",
-        paint: { "fill-color": ["get", "color"], "fill-opacity": ["case", ["get", "selected"], 0.04, 0.18] },
+        paint: { "fill-color": ["get", "color"], "fill-opacity": ["case", ["get", "selected"], 0.06, 0.18] },
+      });
+      m.addLayer({
+        id: "parcel-casing", type: "line", source: "parcels",
+        paint: { "line-color": "#05070a", "line-opacity": 0.72, "line-width": ["case", ["get", "selected"], 5.5, 3.4] },
       });
       m.addLayer({
         id: "parcel-line", type: "line", source: "parcels",
-        paint: { "line-color": ["get", "color"], "line-width": ["case", ["get", "selected"], 3, 1.6] },
+        paint: { "line-color": ["get", "color"], "line-width": ["case", ["get", "selected"], 2.6, 1.7] },
       });
+      m.addLayer({ id: "labels", type: "raster", source: "labels", layout: { visibility: "visible" }, paint: { "raster-opacity": 0.9 } });
+
+      // Live drawing layers
+      m.addLayer({ id: "draft-preview-fill", type: "fill", source: "draft-preview", filter: ["==", "$type", "Polygon"], paint: { "fill-color": "#3ee6a3", "fill-opacity": 0.14 } });
+      m.addLayer({ id: "draft-preview-line", type: "line", source: "draft-preview", filter: ["==", "$type", "LineString"], paint: { "line-color": "#22d3ee", "line-width": 2, "line-dasharray": [3, 2], "line-opacity": 0.9 } });
       m.addLayer({ id: "draft-fill", type: "fill", source: "draft", filter: ["==", "$type", "Polygon"], paint: { "fill-color": "#3ee6a3", "fill-opacity": 0.2 } });
-      m.addLayer({ id: "draft-line", type: "line", source: "draft", paint: { "line-color": "#3ee6a3", "line-width": 2, "line-dasharray": [2, 1] } });
-      m.addLayer({ id: "draft-pts", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 4, "circle-color": "#3ee6a3" } });
+      m.addLayer({ id: "draft-casing", type: "line", source: "draft", filter: ["!=", "$type", "Point"], paint: { "line-color": "#05070a", "line-width": 4.5, "line-opacity": 0.7 } });
+      m.addLayer({ id: "draft-line", type: "line", source: "draft", filter: ["!=", "$type", "Point"], paint: { "line-color": "#3ee6a3", "line-width": 2.4 } });
+
       m.on("click", "parcel-fill", (e) => {
         if (cb.current.drawing) return;
         const id = e.features?.[0]?.properties?.id;
         if (id) cb.current.onSelect(id as string);
       });
       m.on("click", (e) => {
-        if (cb.current.drawing) cb.current.onDraftPoint([+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)]);
+        if (!cb.current.drawing || cb.current.drawClosed) return;
+        if (snapClose.current && cb.current.draftPoints.length >= 3) {
+          cb.current.onCloseDraft();
+          return;
+        }
+        cb.current.onDraftPoint([+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)]);
+      });
+      m.on("dblclick", (e) => {
+        if (!cb.current.drawing || cb.current.drawClosed) return;
+        e.preventDefault();
+        if (cb.current.draftPoints.length >= 3) cb.current.onCloseDraft();
       });
       m.on("mouseenter", "parcel-fill", () => { if (!cb.current.drawing) m.getCanvas().style.cursor = "pointer"; });
       m.on("mouseleave", "parcel-fill", () => { if (!cb.current.drawing) m.getCanvas().style.cursor = ""; });
+
       ready.current = true;
       sync();
+      applyBasemap(basemap);
     });
+
     map.current = m;
     const ms = markers.current;
-    return () => { ms.forEach((v) => v.marker.remove()); ms.clear(); m.remove(); map.current = null; ready.current = false; };
+    return () => {
+      vertexMarkers.current.forEach((v) => v.remove());
+      vertexMarkers.current = [];
+      ms.forEach((v) => v.marker.remove());
+      ms.clear();
+      m.remove();
+      map.current = null;
+      ready.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function applyBasemap(bm: Basemap) {
+    const m = map.current;
+    if (!m || !ready.current) return;
+    m.setLayoutProperty("imagery", "visibility", bm === "dark" ? "none" : "visible");
+    m.setLayoutProperty("darkbase", "visibility", bm === "dark" ? "visible" : "none");
+    m.setLayoutProperty("labels", "visibility", bm === "hybrid" ? "visible" : "none");
+  }
+
+  useEffect(() => { applyBasemap(basemap); }, [basemap]);
 
   function sync() {
     const m = map.current;
     if (!m || !ready.current) return;
-    const { parcels, selectedId, resultByParcel, overlay, showNdvi, showLoss, showPrior, drawing, draftPoints } = cb.current;
+    const { parcels, selectedId, resultByParcel, overlay, overlayOpacity, showNdvi, showLoss, showPrior, drawing, drawClosed, draftPoints } = cb.current;
     const color = (id: string, kind: string) => resultColor(resultByParcel[id], kind);
+
+    // Disable double-click zoom during drawing so dblclick closes the polygon cleanly
+    if (drawing) m.doubleClickZoom.disable();
+    else m.doubleClickZoom.enable();
+
     (m.getSource("parcels") as GeoJSONSource).setData({
       type: "FeatureCollection",
       features: parcels.map((x) => ({
@@ -178,7 +326,7 @@ export default function MapView(p: Props) {
         properties: { id: x.id, color: color(x.id, x.kind), selected: x.id === selectedId },
       })),
     });
-    // Markers: add new, update changed, remove gone.
+
     const seen = new Set<string>();
     for (const x of parcels) {
       seen.add(x.id);
@@ -213,32 +361,153 @@ export default function MapView(p: Props) {
     }
     for (const [id, v] of markers.current) if (!seen.has(id)) { v.marker.remove(); markers.current.delete(id); }
 
-    const setImg = (id: "ndvi" | "loss" | "prior", url: string | null | undefined, on: boolean) => {
+    const setImg = (id: "ndvi" | "loss" | "prior", url: string | null | undefined, on: boolean, opacity: number) => {
       const src = m.getSource(id) as ImageSource;
       if (url && on && overlay) src.updateImage({ url, coordinates: corners(overlay.bounds) });
       m.setLayoutProperty(id, "visibility", url && on && overlay ? "visible" : "none");
+      m.setPaintProperty(id, "raster-opacity", opacity);
     };
-    setImg("ndvi", overlay?.ndvi_png, showNdvi);
-    setImg("prior", overlay?.prior_png, showPrior);
-    setImg("loss", overlay?.loss_png, showLoss);
-    const pts = draftPoints;
-    const feats: GeoJSON.Feature[] = pts.map((c) => ({ type: "Feature", geometry: { type: "Point", coordinates: c }, properties: {} }));
-    if (pts.length >= 3) feats.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [[...pts, pts[0]]] }, properties: {} });
-    else if (pts.length === 2) feats.push({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} });
+    setImg("ndvi", overlay?.ndvi_png, showNdvi, overlayOpacity * 0.8);
+    setImg("prior", overlay?.prior_png, showPrior, overlayOpacity * 0.9);
+    setImg("loss", overlay?.loss_png, showLoss, overlayOpacity);
+
+    // Draft polygon & line
+    const feats: GeoJSON.Feature[] = [];
+    if (draftPoints.length >= 3 && drawClosed) {
+      feats.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [[...draftPoints, draftPoints[0]]] }, properties: {} });
+    } else if (draftPoints.length >= 2) {
+      feats.push({ type: "Feature", geometry: { type: "LineString", coordinates: draftPoints }, properties: {} });
+      if (draftPoints.length >= 3) {
+        feats.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [[...draftPoints, draftPoints[0]]] }, properties: {} });
+      }
+    }
     (m.getSource("draft") as GeoJSONSource).setData({ type: "FeatureCollection", features: feats });
-    m.getCanvas().style.cursor = drawing ? "crosshair" : "";
+
+    // Draggable vertex handles
+    vertexMarkers.current.forEach((v) => v.remove());
+    vertexMarkers.current = [];
+    if (drawing) {
+      draftPoints.forEach((pt, idx) => {
+        const dot = document.createElement("div");
+        const isFirst = idx === 0;
+        const closable = isFirst && !drawClosed && draftPoints.length >= 3;
+        dot.className = `vtx ${isFirst ? "vtx--first" : ""} ${closable ? "vtx--closable" : ""}`;
+        dot.title = closable
+          ? "Click to close polygon · Drag to adjust · Right-click to remove"
+          : `Vertex ${idx + 1} · Drag to adjust · Right-click to remove`;
+        dot.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (closable) cb.current.onCloseDraft();
+        });
+        dot.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cb.current.onRemoveDraftPoint(idx);
+        });
+        const vm = new maplibregl.Marker({ element: dot, draggable: true }).setLngLat(pt).addTo(m);
+        vm.on("drag", () => {
+          const ll = vm.getLngLat();
+          cb.current.onUpdateDraftPoint(idx, [+ll.lng.toFixed(6), +ll.lat.toFixed(6)]);
+        });
+        vertexMarkers.current.push(vm);
+      });
+    }
+
+    updatePreview(cursorPt.current);
+    m.getCanvas().style.cursor = drawing && !drawClosed ? "crosshair" : "";
   }
 
-  useEffect(sync, [p.parcels, p.selectedId, p.resultByParcel, p.overlay, p.showNdvi, p.showLoss, p.showPrior, p.drawing, p.draftPoints]);
+  useEffect(sync, [
+    p.parcels, p.selectedId, p.resultByParcel, p.overlay, p.overlayOpacity,
+    p.showNdvi, p.showLoss, p.showPrior, p.drawing, p.drawClosed, p.draftPoints,
+  ]);
 
-  // Fly to the selected parcel.
-  useEffect(() => {
+  function fitSelected() {
     const m = map.current;
     const sel = p.parcels.find((x) => x.id === p.selectedId);
     if (!m || !sel) return;
     const b = bboxOf(sel.geometry);
-    m.fitBounds([[b[0], b[1]], [b[2], b[3]]] as LngLatBoundsLike, { padding: { top: 70, bottom: 170, left: 60, right: 60 }, duration: 1200, maxZoom: 14.5 });
-  }, [p.selectedId, p.parcels]);
+    m.fitBounds([[b[0], b[1]], [b[2], b[3]]] as LngLatBoundsLike, { padding: { top: 80, bottom: 190, left: 70, right: 80 }, duration: 900, maxZoom: 14.5 });
+  }
 
-  return <div ref={el} className="map" />;
+  function fitAll() {
+    const m = map.current;
+    if (!m || !p.parcels.length) return;
+    const b: [number, number, number, number] = [180, 90, -180, -90];
+    for (const x of p.parcels) {
+      const xb = bboxOf(x.geometry);
+      b[0] = Math.min(b[0], xb[0]); b[1] = Math.min(b[1], xb[1]);
+      b[2] = Math.max(b[2], xb[2]); b[3] = Math.max(b[3], xb[3]);
+    }
+    m.fitBounds([[b[0], b[1]], [b[2], b[3]]] as LngLatBoundsLike, { padding: { top: 80, bottom: 100, left: 80, right: 80 }, duration: 1000, maxZoom: 11 });
+  }
+
+  // Fly to the selected parcel whenever selection changes.
+  useEffect(() => { fitSelected(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [p.selectedId]);
+
+  return (
+    <>
+      <div ref={el} className="map" />
+
+      {/* Professional GIS vertical toolbar */}
+      <div className="maptools" role="toolbar" aria-label="Map tools">
+        <div className="maptools__grp">
+          <button type="button" className="maptools__btn" title="Zoom in" aria-label="Zoom in" onClick={() => map.current?.zoomIn({ duration: 250 })}>
+            <Icon name="plus" size={15} />
+          </button>
+          <button type="button" className="maptools__btn" title="Zoom out" aria-label="Zoom out" onClick={() => map.current?.zoomOut({ duration: 250 })}>
+            <Icon name="minus" size={15} />
+          </button>
+        </div>
+
+        <div className="maptools__grp">
+          <button type="button" className="maptools__btn" title="Center on selected parcel" aria-label="Center on selected parcel"
+            disabled={!p.selectedId} onClick={fitSelected}>
+            <Icon name="crosshair" size={15} />
+          </button>
+          <button type="button" className="maptools__btn" title="Fit all monitored sites" aria-label="Fit all monitored sites"
+            disabled={!p.parcels.length} onClick={fitAll}>
+            <Icon name="globe" size={15} />
+          </button>
+        </div>
+
+        <div className="maptools__grp maptools__bmwrap">
+          <button type="button" className={`maptools__btn ${bmOpen ? "is-active" : ""}`} title="Switch basemap" aria-label="Switch basemap"
+            aria-expanded={bmOpen} onClick={() => setBmOpen((o) => !o)}>
+            <Icon name="map" size={15} />
+          </button>
+          {bmOpen && (
+            <div className="maptools__pop" role="menu">
+              <div className="maptools__pophead">Basemap</div>
+              {BASEMAPS.map((b) => (
+                <button key={b.id} type="button" role="menuitemradio" aria-checked={basemap === b.id}
+                  className={`maptools__bm ${basemap === b.id ? "is-on" : ""}`}
+                  onClick={() => { setBasemap(b.id); setBmOpen(false); }}>
+                  <span>{b.label}</span>
+                  {basemap === b.id && <Icon name="check" size={13} />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="maptools__grp">
+          <button type="button" className={`maptools__btn ${p.drawing ? "is-accent" : ""}`}
+            title={p.drawing ? "Drawing active" : "Draw new monitored site"} aria-label="Draw new monitored site"
+            onClick={() => { if (!p.drawing) p.onStartDraw(); }}>
+            <Icon name="pen" size={15} />
+          </button>
+        </div>
+      </div>
+
+      {/* Crisp live coordinate & zoom HUD */}
+      <div className="maphud" aria-hidden="true">
+        <span ref={coordRef} className="maphud__coord">–</span>
+        <span className="maphud__sep" />
+        <span ref={zoomRef} className="maphud__zoom">Z –</span>
+        <span className="maphud__sep" />
+        <span className="maphud__bm">{BASEMAPS.find((b) => b.id === basemap)?.label}</span>
+      </div>
+    </>
+  );
 }

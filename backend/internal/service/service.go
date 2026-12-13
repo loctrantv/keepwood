@@ -233,8 +233,10 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		s.set(ctx, per, "invoice_created", "hold_invoice", "steward issued hold invoice for "+amt)
 	}
 
-	// 2. Funder pays through the hub; the steward node receives the TLC but cannot claim it yet.
-	if _, err := s.Funder.SendPayment(ctx, per.Invoice); err != nil {
+	// 2. Funder pays through the hub; the steward node receives the TLC (tagged with Keepwood custom_records) but cannot claim it yet.
+	rec := fmt.Sprintf("KWD1|%s|%s|%s..%s", per.ID, p.ID, per.PeriodStart, per.PeriodEnd)
+	_, tagged, err := s.Funder.SendPaymentWithRecords(ctx, per.Invoice, map[string]string{fiber.CustomRecordKey: fiber.EncodeRecord(rec)})
+	if err != nil {
 		s.fail(ctx, per, err)
 		return
 	}
@@ -250,7 +252,11 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		s.fail(ctx, per, fmt.Errorf("payment not held: %v (funder payment %s %s)", err, st, fe))
 		return
 	}
-	s.set(ctx, per, "funds_held", "funds_held", amt+" locked in route funder -> hub -> steward")
+	heldDetail := amt + " locked in route funder -> hub -> steward"
+	if tagged {
+		heldDetail += " (custom_records " + fiber.CustomRecordKey + ": " + rec + ")"
+	}
+	s.set(ctx, per, "funds_held", "funds_held", heldDetail)
 
 	// 3. Satellite analysis -> Evidence Bundle.
 	a := &store.Analysis{ID: store.NewID("an"), ParcelID: p.ID, PeriodStart: per.PeriodStart, PeriodEnd: per.PeriodEnd}

@@ -25,13 +25,19 @@ function parseGeoJSON(raw: string): Geometry {
 interface Props {
   parcels: Parcel[];
   onRefresh: () => Promise<void>;
+  onBack: () => void;
   onOpenParcel: (id: string) => void;
   onOpenAnalysis: (parcelId: string, analysisId: string) => void;
   onStartDraw: () => void;
 }
 
-export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAnalysis, onStartDraw }: Props) {
+export default function ManageSites({ parcels, onRefresh, onBack, onOpenParcel, onOpenAnalysis, onStartDraw }: Props) {
   const toast = useToast();
+  const [auth, setAuth] = useState<"checking" | "locked" | "ok">(() => (getAdminToken() ? "checking" : "locked"));
+  const [tokenInput, setTokenInput] = useState(() => getAdminToken());
+  const [authErr, setAuthErr] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+
   const [filter, setFilter] = useState<"all" | "preset" | "user">("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -48,11 +54,6 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
   const [jobs, setJobs] = useState<Record<string, Analysis>>({});
   const [busyBatch, setBusyBatch] = useState(false);
   const [busyId, setBusyId] = useState("");
-
-  // Admin token (session only) for editing/resetting reference sites & bypassing rate limits
-  const [adminToken, setTokenState] = useState(() => getAdminToken());
-  const [adminModal, setAdminModal] = useState(false);
-  const [tokenDraft, setTokenDraft] = useState(adminToken);
 
   // Import GeoJSON modal
   const [importOpen, setImportOpen] = useState(false);
@@ -74,7 +75,45 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
   const [confirm, setConfirm] = useState<{ kind: "delete" | "reset"; parcel: Parcel } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const hasAdmin = !!adminToken;
+  // Verify any saved session token on mount
+  useEffect(() => {
+    if (auth !== "checking") return;
+    let alive = true;
+    api.verifyAdmin()
+      .then(() => { if (alive) setAuth("ok"); })
+      .catch(() => {
+        if (!alive) return;
+        setAdminToken("");
+        setTokenInput("");
+        setAuth("locked");
+      });
+    return () => { alive = false; };
+  }, [auth]);
+
+  async function unlock() {
+    const t = tokenInput.trim();
+    if (!t) return setAuthErr("Enter KW_ADMIN_TOKEN to unlock.");
+    setAuthBusy(true);
+    setAuthErr("");
+    setAdminToken(t);
+    try {
+      await api.verifyAdmin();
+      setAuth("ok");
+      toast({ tone: "success", title: "Admin unlocked", text: "Session stored in this tab only." });
+    } catch (e) {
+      setAdminToken("");
+      setAuthErr((e as Error).message);
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  function lock() {
+    setAdminToken("");
+    setTokenInput("");
+    setAuthErr("");
+    setAuth("locked");
+  }
 
   // Poll any active jobs queued from this page
   const activeJobIds = useMemo(
@@ -233,32 +272,43 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
     }
   }
 
-  function saveAdminToken() {
-    setAdminToken(tokenDraft);
-    setTokenState(tokenDraft.trim());
-    setAdminModal(false);
-    toast({ tone: tokenDraft.trim() ? "success" : "info", title: tokenDraft.trim() ? "Admin token saved" : "Admin token cleared",
-      text: tokenDraft.trim() ? "Stored in this browser tab only (sessionStorage)." : "Returned to public demo mode." });
-  }
-
   const presetCount = parcels.filter((p) => p.kind === "preset").length;
   const userCount = parcels.length - presetCount;
+
+  if (auth !== "ok") {
+    return (
+      <div className="st-page">
+        <div className="st-wrap" style={{ maxWidth: 480, paddingTop: 64 }}>
+          <Card title="Admin access" icon="lock" subtitle="Private site management · hidden route (/#manage)">
+            <div className="stack">
+              <p className="note">Enter <code>KW_ADMIN_TOKEN</code> to manage reference/custom sites, reset check history, or run batch re-analysis.</p>
+              <Field label="Admin token" error={authErr || undefined}>
+                <TextInput value={tokenInput} onChange={setTokenInput} placeholder="Paste KW_ADMIN_TOKEN" mono autoFocus onEnter={unlock} />
+              </Field>
+              <div className="row between gap">
+                <Button variant="ghost" size="sm" icon="arrowLeft" onClick={onBack}>Back to Explorer</Button>
+                <Button variant="primary" icon="lock" loading={authBusy || auth === "checking"} onClick={unlock}>Unlock</Button>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="st-page">
       <div className="st-wrap">
         <header className="st-head">
           <div>
-            <div className="eyebrow">Test sites &amp; re-analysis · Local time ({localTzLabel()})</div>
+            <div className="eyebrow">Private admin · Local time ({localTzLabel()})</div>
             <h1>Manage monitored sites</h1>
-            <p>Add, edit, or remove test polygons (GeoJSON or drawn on map) and run fresh satellite checks for any period since 2018.</p>
+            <p>Add, edit, reset, or remove test polygons (GeoJSON or drawn on map) and run fresh satellite checks for any period since 2018.</p>
           </div>
           <div className="row gap wrap">
             <Button variant="primary" size="sm" icon="upload" onClick={() => { setImpErr(""); setImportOpen(true); }}>Import GeoJSON</Button>
             <Button variant="outline" size="sm" icon="pen" onClick={onStartDraw}>Draw on map</Button>
-            <Button variant={hasAdmin ? "secondary" : "ghost"} size="sm" icon="lock" onClick={() => { setTokenDraft(adminToken); setAdminModal(true); }}>
-              {hasAdmin ? "Admin unlocked" : "Admin token"}
-            </Button>
+            <Button variant="ghost" size="sm" icon="lock" onClick={lock}>Lock</Button>
           </div>
         </header>
 
@@ -289,9 +339,6 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
               </div>
             </div>
           </div>
-          {!hasAdmin && (
-            <p className="note">Public demo limits write requests to 6 per 10 minutes. Set your Admin token above for unlimited batch re-analysis or editing reference sites.</p>
-          )}
         </Card>
 
         <Card title="All test sites" icon="layers"
@@ -334,7 +381,6 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
                   {filtered.map((p) => {
                     const l = parcelLabel(p.name);
                     const job = jobs[p.id];
-                    const canMutate = p.kind === "user" || hasAdmin;
                     const busy = busyId === p.id || (job && isBusyAnalysis(job));
                     return (
                       <tr key={p.id}>
@@ -391,14 +437,11 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
                               Re-analyze
                             </Button>
                             <IconButton icon="eye" size="sm" label="Open on map" onClick={() => onOpenParcel(p.id)} />
-                            <IconButton icon="pen" size="sm" label={canMutate ? "Edit site" : "Unlock Admin token to edit reference sites"}
-                              disabled={!canMutate} onClick={() => openEdit(p)} />
-                            {hasAdmin && (
-                              <IconButton icon="undo" size="sm" label="Reset check & payout history"
-                                onClick={() => setConfirm({ kind: "reset", parcel: p })} />
-                            )}
-                            <IconButton icon="trash" size="sm" label={canMutate ? "Delete site" : "Unlock Admin token to delete reference sites"}
-                              disabled={!canMutate} onClick={() => setConfirm({ kind: "delete", parcel: p })} />
+                            <IconButton icon="pen" size="sm" label="Edit site" onClick={() => openEdit(p)} />
+                            <IconButton icon="undo" size="sm" label="Reset check & payout history"
+                              onClick={() => setConfirm({ kind: "reset", parcel: p })} />
+                            <IconButton icon="trash" size="sm" label="Delete site"
+                              onClick={() => setConfirm({ kind: "delete", parcel: p })} />
                           </div>
                         </td>
                       </tr>
@@ -486,24 +529,6 @@ export default function ManageSites({ parcels, onRefresh, onOpenParcel, onOpenAn
               : "This deletes all past checks, payout records, and stored loss-history masks for this site so you can re-analyze from scratch. On-chain CKB proofs are unaffected."}
           </Alert>
         )}
-      </Modal>
-
-      {/* Admin token modal */}
-      <Modal open={adminModal} onClose={() => setAdminModal(false)} eyebrow="Server authorization" title="Admin token"
-        footer={
-          <>
-            {hasAdmin && <Button variant="ghost" onClick={() => { setTokenDraft(""); setAdminToken(""); setTokenState(""); setAdminModal(false); }}>Clear token</Button>}
-            <Button variant="primary" icon="check" onClick={saveAdminToken}>Save for this tab</Button>
-          </>
-        }>
-        <div className="stack">
-          <p className="note">
-            Matches <code>KW_ADMIN_TOKEN</code> on the Go API. Unlocks editing/resetting reference sites and skips the public 6-requests/10-min rate limit for batch re-analysis.
-          </p>
-          <Field label="X-Admin-Token">
-            <TextInput value={tokenDraft} onChange={setTokenDraft} placeholder="Paste KW_ADMIN_TOKEN" mono autoFocus onEnter={saveAdminToken} />
-          </Field>
-        </div>
       </Modal>
     </div>
   );

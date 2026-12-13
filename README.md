@@ -12,7 +12,7 @@ Live demo: [UPDATE: URL]
 
 1. Keepwood creates a preimage and gives the steward its payment hash.
 2. The steward's node issues a Fiber hold invoice locked to that hash, in CKB or a testnet stablecoin (SUSD; RUSD is also supported).
-3. The funder pays through the Keepwood hub (funder -> hub -> steward). The payment is now locked in the channels; the steward cannot claim it yet.
+3. The funder pays through the Keepwood hub (funder -> hub -> steward), tagging the payment with Fiber onion `custom_records` (`0x4b574431` = `KWD1|<period_id>|<parcel_id>|<dates>`). The payment is now locked in the channels; the steward cannot claim it yet.
 4. The analyzer checks the parcel for the period and returns a verification report (canonical Evidence Bundle JSON).
 5. Keepwood anchors `KWD1 + sha256(bundle)` in a CKB testnet cell.
 6. Forest intact: Keepwood reveals the release secret (preimage) and the steward settles the invoice.
@@ -73,7 +73,13 @@ Python worker :8791            fnn funder :8227 -- fnn hub :8237 -- fnn steward 
 Microsoft Planetary Computer STAC (Sentinel-2, Sentinel-1, Landsat)
 ```
 
-The browser verifies on its own: it hashes the downloaded bundle and reads the anchor transaction from a public CKB node with CCC, without trusting the Keepwood API.
+The browser verifies on its own: it hashes the downloaded bundle and reads the anchor transaction from a public CKB node with CCC, without trusting the Keepwood API. You can also verify from the command line (stdlib Python 3, no dependencies):
+
+```bash
+python3 scripts/verify_bundle.py keepwood-bundle-an_xxx.json 0x<anchor_tx_hash>
+# or fetch directly from the API and check against public CKB testnet RPC:
+python3 scripts/verify_bundle.py --api https://api.example.com --analysis an_xxx
+```
 
 ## Repository
 
@@ -87,7 +93,7 @@ backend/    Go API: parcels, analyses, payout periods, CKB anchoring, Fiber clie
 worker/     Python satellite worker (/analyze), tools/forest_outline.py, samples/
 frontend/   React app (Vite), deployed to Cloudflare Workers static assets
 infra/      systemd units, nginx proxy, fnn config template
-scripts/    deploy.sh, seed_periods.sh, reset_demo.py, fiber/ (node setup, channels, hold-invoice tests)
+scripts/    deploy.sh, seed_periods.sh, reset_demo.py, verify_bundle.py, fiber/ (node setup, channels, hold-invoice tests)
 docs/       API.md, DEPLOY.md, CONTROL_PARCELS.md, THRESHOLD_REVIEW.md, GLOSSARY.md, PLAN.md
 ```
 

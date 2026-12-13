@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -18,6 +19,12 @@ import (
 // Shannon is one CKB in base units.
 const Shannon = 100_000_000
 
+// CustomRecordKey is ASCII "KWD1" (u32 = 1264002097) used to tag Keepwood metadata in Fiber send_payment custom_records.
+const CustomRecordKey = "0x4b574431"
+
+// EncodeRecord encodes a UTF-8 metadata payload as 0x-prefixed hex bytes for Fiber custom_records.
+func EncodeRecord(s string) string { return "0x" + hex.EncodeToString([]byte(s)) }
+
 type Client struct {
 	Name string
 	URL  string
@@ -27,6 +34,18 @@ type Client struct {
 
 func New(name, url string) *Client {
 	return &Client{Name: name, URL: url, http: &http.Client{Timeout: 60 * time.Second}}
+}
+
+type RPCError struct {
+	Client  string
+	Method  string
+	Code    int
+	Message string
+	Data    string
+}
+
+func (e *RPCError) Error() string {
+	return fmt.Sprintf("%s %s: %s %s", e.Client, e.Method, e.Message, e.Data)
 }
 
 type rpcErr struct {
@@ -61,7 +80,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		return fmt.Errorf("%s %s: decode: %w", c.Name, method, err)
 	}
 	if r.Error != nil {
-		return fmt.Errorf("%s %s: %s %s", c.Name, method, r.Error.Message, string(r.Error.Data))
+		return &RPCError{Client: c.Name, Method: method, Code: r.Error.Code, Message: r.Error.Message, Data: string(r.Error.Data)}
 	}
 	if out != nil {
 		return json.Unmarshal(r.Result, out)
@@ -139,6 +158,37 @@ func (c *Client) SendPayment(ctx context.Context, invoice string) (string, error
 	}
 	err := c.Call(ctx, "send_payment", map[string]any{"invoice": invoice}, &r)
 	return r.Status, err
+}
+
+func isInvalidParams(err error) bool {
+	var re *RPCError
+	return errors.As(err, &re) && re.Code == -32602
+}
+
+// SendPaymentWithRecords sends a payment with Fiber onion custom_records metadata.
+// Tries the standard {"data": {...}} wrapper first, then flat map; if the node rejects the
+// custom_records schema with JSON-RPC -32602 (before routing), falls back cleanly to SendPayment.
+func (c *Client) SendPaymentWithRecords(ctx context.Context, invoice string, records map[string]string) (string, bool, error) {
+	if len(records) == 0 {
+		st, err := c.SendPayment(ctx, invoice)
+		return st, false, err
+	}
+	var r struct {
+		PaymentHash string `json:"payment_hash"`
+		Status      string `json:"status"`
+	}
+	if err := c.Call(ctx, "send_payment", map[string]any{"invoice": invoice, "custom_records": map[string]any{"data": records}}, &r); err == nil {
+		return r.Status, true, nil
+	} else if !isInvalidParams(err) {
+		return "", false, err
+	}
+	if err := c.Call(ctx, "send_payment", map[string]any{"invoice": invoice, "custom_records": records}, &r); err == nil {
+		return r.Status, true, nil
+	} else if !isInvalidParams(err) {
+		return "", false, err
+	}
+	st, err := c.SendPayment(ctx, invoice)
+	return st, false, err
 }
 
 func (c *Client) InvoiceStatus(ctx context.Context, paymentHash string) (string, error) {

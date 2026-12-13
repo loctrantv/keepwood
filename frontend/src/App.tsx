@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapView from "./MapView";
+import MapDrawHUD from "./MapDrawHUD";
 import ManageSites from "./ManageSites";
 import Notice, { NOTICE_KEY } from "./Notice";
 import StatsPage from "./Stats";
 import MapTimeline from "./MapTimeline";
-import { Analysis, Parcel, Status, api, parcelLabel } from "./api";
+import { Analysis, Geometry, Parcel, Status, api, parcelLabel } from "./api";
 import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail, resultTone } from "./Panels";
 import {
-  Badge, Button, Field, Icon, IconButton, Logo, Pagination, StatusDot, TextInput, useDismissToast, useToast,
+  Badge, Button, Icon, IconButton, Logo, Pagination, StatusDot, useDismissToast, useToast,
 } from "./ui";
 
 const MINE_PAGE = 8; // user parcels per sidebar page (the server caps user parcels at 300)
@@ -39,9 +40,11 @@ export default function App() {
   }, []);
   const [history, setHistory] = useState<View[]>([]);
   const [overlayAnalysis, setOverlayAnalysis] = useState<Analysis | null>(null);
+  const [overlayOpacity, setOverlayOpacity] = useState(0.85);
   const [layers, setLayers] = useState({ ndvi: false, loss: true, prior: true });
   const [results, setResults] = useState<Record<string, string>>({});
   const [drawing, setDrawing] = useState(false);
+  const [drawClosed, setDrawClosed] = useState(false);
   const [draft, setDraft] = useState<[number, number][]>([]);
   const [draftName, setDraftName] = useState("");
   const [drawErr, setDrawErr] = useState("");
@@ -130,16 +133,45 @@ export default function App() {
   const nodesOnline = nodes.filter((n) => n.online).length;
   const netTone = !status ? "neutral" : nodesOnline === nodes.length && nodes.length ? "success" : nodesOnline ? "warning" : "danger";
 
+  function startDrawing() {
+    setDrawing(true);
+    setDrawClosed(false);
+    setDraft([]);
+    setDraftName("");
+    setDrawErr("");
+  }
+
+  function cancelDrawing() {
+    setDrawing(false);
+    setDrawClosed(false);
+    setDraft([]);
+    setDraftName("");
+    setDrawErr("");
+  }
+
   async function saveDraft() {
     setDrawErr("");
     if (draft.length < 3) return setDrawErr("Click at least 3 corners on the map.");
-    if (!draftName.trim()) return setDrawErr("Give the parcel a name.");
+    if (!draftName.trim()) return setDrawErr("Give the site a name.");
     setSaving(true);
     try {
       const p = await api.createParcel(draftName.trim(), { type: "Polygon", coordinates: [[...draft, draft[0]]] });
-      setDrawing(false); setDraft([]); setDraftName("");
+      cancelDrawing();
       await loadParcels();
-      toast({ tone: "success", title: "Parcel saved", text: `${p.name} · ${fmtArea(p.area_ha)}` });
+      toast({ tone: "success", title: "Site saved", text: `${p.name} · ${fmtArea(p.area_ha)}` });
+      go({ kind: "parcel", id: p.id });
+    } catch (e) { setDrawErr((e as Error).message); }
+    finally { setSaving(false); }
+  }
+
+  async function importDraftGeoJSON(name: string, geom: Geometry) {
+    setDrawErr("");
+    setSaving(true);
+    try {
+      const p = await api.createParcel(name, geom, "", "imported GeoJSON");
+      cancelDrawing();
+      await loadParcels();
+      toast({ tone: "success", title: "Site imported", text: `${p.name} · ${fmtArea(p.area_ha)}` });
       go({ kind: "parcel", id: p.id });
     } catch (e) { setDrawErr((e as Error).message); }
     finally { setSaving(false); }
@@ -159,9 +191,6 @@ export default function App() {
         <nav className="topnav" aria-label="Pages">
           <button type="button" className={page === "map" ? "is-active" : ""} aria-current={page === "map" ? "page" : undefined} onClick={() => setPage("map")}>
             <Icon name="layers" size={14} /> Explorer
-          </button>
-          <button type="button" className={page === "manage" ? "is-active" : ""} aria-current={page === "manage" ? "page" : undefined} onClick={() => setPage("manage")}>
-            <Icon name="sliders" size={14} /> Manage
           </button>
           <button type="button" className={page === "impact" ? "is-active" : ""} aria-current={page === "impact" ? "page" : undefined} onClick={() => setPage("impact")}>
             <Icon name="activity" size={14} /> Impact
@@ -188,25 +217,10 @@ export default function App() {
 
         <section className="side__section">
           <div className="side__title"><span>Your parcels</span><span className="count">{mine.length}</span></div>
-          {!drawing ? (
-            <Button variant="outline" icon="pen" block onClick={() => { setDrawing(true); setDraft([]); setDrawErr(""); }}>Draw a parcel</Button>
-          ) : (
-            <div className="drawbox">
-              <div className="drawbox__steps">
-                <span>Click the map to add corners</span>
-                <Badge tone={draft.length >= 3 ? "success" : "neutral"}>{draft.length} pts</Badge>
-              </div>
-              <Field label="Parcel name" hint="Max 12,000 ha. Any forest, any period since 2018." error={drawErr || undefined}>
-                <TextInput value={draftName} onChange={setDraftName} placeholder="e.g. Village forest block A" maxLength={80} autoFocus onEnter={saveDraft} />
-              </Field>
-              <div className="row gap">
-                <Button variant="primary" size="sm" icon="check" loading={saving} onClick={saveDraft}>Save</Button>
-                <Button variant="ghost" size="sm" icon="undo" disabled={!draft.length} onClick={() => setDraft((d) => d.slice(0, -1))}>Undo</Button>
-                <span className="grow" />
-                <Button variant="ghost" size="sm" onClick={() => { setDrawing(false); setDraft([]); setDrawErr(""); }}>Cancel</Button>
-              </div>
-            </div>
-          )}
+          <Button variant={drawing ? "secondary" : "outline"} icon={drawing ? "x" : "pen"} block
+            onClick={() => (drawing ? cancelDrawing() : startDrawing())}>
+            {drawing ? "Cancel drawing" : "Draw or import site"}
+          </Button>
           <ul className="plist">
             {mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE).map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
           </ul>
@@ -226,22 +240,49 @@ export default function App() {
           selectedId={selectedId}
           resultByParcel={results}
           overlay={overlayAnalysis?.overlay ?? null}
+          overlayOpacity={overlayOpacity}
           showNdvi={layers.ndvi}
           showLoss={layers.loss}
           showPrior={layers.prior}
           drawing={drawing}
+          drawClosed={drawClosed}
           draftPoints={draft}
           onSelect={(id) => go({ kind: "parcel", id })}
-          onDraftPoint={(pt) => setDraft((d) => [...d, pt])}
+          onStartDraw={startDrawing}
+          onDraftPoint={(pt) => { setDrawErr(""); setDraft((d) => [...d, pt]); }}
+          onUpdateDraftPoint={(i, pt) => setDraft((d) => d.map((p, k) => (k === i ? pt : p)))}
+          onRemoveDraftPoint={(i) => setDraft((d) => {
+            const next = d.filter((_, k) => k !== i);
+            if (next.length < 3) setDrawClosed(false);
+            return next;
+          })}
+          onCloseDraft={() => setDrawClosed(true)}
         />
+        {drawing && (
+          <MapDrawHUD
+            points={draft}
+            closed={drawClosed}
+            name={draftName}
+            error={drawErr}
+            saving={saving}
+            onNameChange={setDraftName}
+            onUndo={() => setDraft((d) => {
+              const next = d.slice(0, -1);
+              if (next.length < 3) setDrawClosed(false);
+              return next;
+            })}
+            onClear={() => { setDraft([]); setDrawClosed(false); setDrawErr(""); }}
+            onToggleClosed={() => setDrawClosed((c) => !c)}
+            onSave={saveDraft}
+            onImportGeoJSON={importDraftGeoJSON}
+            onCancel={cancelDrawing}
+          />
+        )}
         {view.kind === "parcel" && selected && !drawing && (
           <MapTimeline key={selected.id} parcelId={selected.id} onSelect={setOverlayAnalysis}
+            opacity={overlayOpacity} onOpacityChange={setOverlayOpacity}
             layers={{ ...layers, set: (k, v) => setLayers((l) => ({ ...l, [k]: v })) }} />
         )}
-        <div className={`mapchip ${drawing ? "is-drawing" : ""}`}>
-          {drawing ? <><Icon name="pen" size={13} /> Drawing mode · click to add corners</>
-            : <><Icon name="satellite" size={13} /> Satellite map · parcels colored by latest check</>}
-        </div>
       </main>
 
       <section className="panel">
@@ -278,9 +319,10 @@ export default function App() {
           <ManageSites
             parcels={parcels}
             onRefresh={loadParcels}
+            onBack={() => setPage("map")}
             onOpenParcel={(id) => { setPage("map"); go({ kind: "parcel", id }); }}
             onOpenAnalysis={(parcelId, id) => { setPage("map"); go({ kind: "analysis", id, parcelId }); }}
-            onStartDraw={() => { setPage("map"); setDrawing(true); setDraft([]); setDrawErr(""); }}
+            onStartDraw={() => { setPage("map"); startDrawing(); }}
           />
         </main>
       )}

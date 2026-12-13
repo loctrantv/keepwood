@@ -2,34 +2,33 @@ import { useEffect, useRef, useState } from "react";
 import { Analysis, Layers, RESULT_LABEL, api, humanize } from "./api";
 import { Icon, fmtDate, fmtDateTime } from "./ui";
 
-/** Status colors (same as the payout strip); shipped with a label in the readout, never color alone. */
 const TONE: Record<string, string> = {
-  verified_intact: "#0aac23",
-  verified_intact_radar: "#0aac23",
-  needs_review: "#dc3c3d",
-  cloud_gap: "#fbb315",
+  verified_intact: "#34d399",
+  verified_intact_radar: "#34d399",
+  needs_review: "#f87171",
+  cloud_gap: "#fbbf24",
 };
-const MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const STEP_MS = 1800;
 
 interface Props {
   parcelId: string;
   layers: Layers;
-  /** The analysis whose overlay is drawn on the map (null clears it). */
+  opacity: number;
+  onOpacityChange: (v: number) => void;
   onSelect: (a: Analysis | null) => void;
 }
 
-/** Mission-style timeline over the map: one node per analyzed month, scrub or play to replay the parcel's evidence layers. */
-export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
+/** Two-tier EO timeline dock: transport + period readout + horizontal layer toggles & opacity on top, full-width scrubber below. */
+export default function MapTimeline({ parcelId, layers, opacity, onOpacityChange, onSelect }: Props) {
   const [items, setItems] = useState<Analysis[] | null>(null);
   const [idx, setIdx] = useState(-1);
   const [playing, setPlaying] = useState(false);
-  const [shown, setShown] = useState<Analysis | null>(null); // the full analysis currently drawn
+  const [shown, setShown] = useState<Analysis | null>(null);
   const cache = useRef(new Map<string, Analysis>());
   const sel = useRef(onSelect);
   sel.current = onSelect;
 
-  // one finished analysis per month (the latest), oldest first
   useEffect(() => {
     let alive = true;
     setItems(null); setIdx(-1); setPlaying(false);
@@ -44,7 +43,6 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
     return () => { alive = false; sel.current(null); };
   }, [parcelId]);
 
-  // load the selected analysis with its overlay, preload the next one's images
   useEffect(() => {
     if (!items || idx < 0 || !items[idx]) return;
     let alive = true;
@@ -67,37 +65,108 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
   const cur = items?.[idx];
   const progress = items && items.length > 1 ? idx / (items.length - 1) : 0;
   const lossHa = cur?.summary?.loss_ha ?? null;
+  const anyLayer = layers.loss || layers.ndvi || layers.prior;
 
   if (!items) return null;
   if (!items.length) {
-    return <div className="mt mt--empty"><Icon name="satellite" size={14} /> No checks yet: run a payout period or “Check forest only” to build the timeline.</div>;
+    return (
+      <div className="mt mt--empty">
+        <Icon name="satellite" size={14} />
+        <span>No checks yet — run a payout period or “Check forest only” to build the timeline.</span>
+      </div>
+    );
   }
   const go = (i: number) => { setPlaying(false); setIdx(Math.max(0, Math.min(items.length - 1, i))); };
 
+  const o = shown && shown.id === cur?.id ? shown.overlay : undefined;
+  const note = !o ? "" : layers.ndvi && !o.ndvi_png ? "No NDVI layer (radar or cloudy period)"
+    : layers.loss && !o.loss_png && !(layers.prior && cur?.summary?.prior_loss_ha) ? "No new forest loss detected"
+    : cur?.summary?.prior_loss_ha ? `${cur.summary.prior_loss_ha} ha prior loss excluded` : "";
+
+  const monthTitle = cur ? `${MON[+cur.period_start.slice(5, 7) - 1]} ${cur.period_start.slice(0, 4)}` : "–";
+
   return (
-    <div className="mt" role="group" aria-label="Evidence timeline"
+    <div className="mt" role="group" aria-label="Satellite verification timeline"
       onKeyDown={(e) => {
         if (e.key === "ArrowRight") { e.preventDefault(); go(idx + 1); }
         if (e.key === "ArrowLeft") { e.preventDefault(); go(idx - 1); }
         if (e.key === " " && (e.target as HTMLElement).tagName !== "BUTTON") { e.preventDefault(); setPlaying((p) => !p); }
       }}>
-      <button type="button" className={`mt__play ${playing ? "is-on" : ""}`} aria-label={playing ? "Pause" : "Play timeline"} onClick={() => {
-        if (!playing && idx === items.length - 1) setIdx(0);
-        setPlaying(!playing);
-      }}>
-        {playing ? <span className="mt__pause" /> : <span className="mt__tri" />}
-      </button>
 
+      {/* Row 1: playback + active period status + horizontal layers & opacity */}
+      <div className="mt__top">
+        <div className="mt__left">
+          <div className="mt__transport">
+            <button type="button" className="mt__step" aria-label="Previous period" title="Previous (←)" disabled={idx <= 0} onClick={() => go(idx - 1)}>
+              <Icon name="chevronLeft" size={14} />
+            </button>
+            <button type="button" className={`mt__play ${playing ? "is-on" : ""}`} aria-label={playing ? "Pause" : "Play timeline"}
+              title={playing ? "Pause" : "Play timeline"}
+              onClick={() => { if (!playing && idx === items.length - 1) setIdx(0); setPlaying(!playing); }}>
+              {playing ? <span className="mt__pause" /> : <span className="mt__tri" />}
+            </button>
+            <button type="button" className="mt__step" aria-label="Next period" title="Next (→)" disabled={idx >= items.length - 1} onClick={() => go(idx + 1)}>
+              <Icon name="chevronRight" size={14} />
+            </button>
+          </div>
+
+          <div className="mt__info" aria-live="polite">
+            <div className="mt__headrow">
+              <span className="mt__date" title={cur ? `Monitored: ${fmtDate(cur.period_start)} → ${fmtDate(cur.period_end)} · Checked ${fmtDateTime(cur.updated_at, { tz: true })}` : undefined}>
+                {monthTitle}
+              </span>
+              <span className="mt__idx">{String(idx + 1).padStart(2, "0")}/{String(items.length).padStart(2, "0")}</span>
+              {cur && (
+                <span className="mt__pill" style={{ ["--c" as string]: TONE[cur.result] ?? "#94a3b8" }}>
+                  <i />{RESULT_LABEL[cur.result] ?? humanize(cur.result)}
+                  {lossHa != null && lossHa > 0 && <em>· {lossHa} ha</em>}
+                </span>
+              )}
+            </div>
+            <div className="mt__subrow">
+              {cur && <span>{fmtDate(cur.period_start)} → {fmtDate(cur.period_end)}</span>}
+              {note && <span className="mt__note" title={note}>· {note}</span>}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt__right">
+          <div className="mt__layers" role="group" aria-label="Map overlay layers">
+            <button type="button" className={layers.loss ? "is-on" : ""} aria-pressed={layers.loss}
+              onClick={() => layers.set("loss", !layers.loss)} title="New forest loss detected during this period">
+              <i className="sw sw--loss" />New loss
+            </button>
+            <button type="button" className={layers.ndvi ? "is-on" : ""} aria-pressed={layers.ndvi}
+              onClick={() => layers.set("ndvi", !layers.ndvi)} title="Vegetation greenness index (NDVI)">
+              <i className="sw sw--ndvi" />NDVI
+            </button>
+            <button type="button" className={layers.prior ? "is-on" : ""} aria-pressed={layers.prior}
+              onClick={() => layers.set("prior", !layers.prior)} title="Prior forest loss excluded from standing forest">
+              <i className="sw sw--prior" />Prior loss
+            </button>
+          </div>
+          {anyLayer && (
+            <label className="mt__opacity" title={`Overlay opacity: ${Math.round(opacity * 100)}%`}>
+              <input type="range" min={20} max={100} step={5} value={Math.round(opacity * 100)}
+                aria-label="Overlay opacity" onChange={(e) => onOpacityChange(Number(e.target.value) / 100)} />
+              <span>{Math.round(opacity * 100)}%</span>
+            </label>
+          )}
+        </div>
+      </div>
+
+      {/* Row 2: full-width timeline scrubber */}
       <div className="mt__track">
         <div className="mt__rail" />
         <div className="mt__fill" style={{ width: `${progress * 100}%` }} />
         {items.map((a, i) => {
           const m = +a.period_start.slice(5, 7) - 1;
           const left = items.length > 1 ? (i / (items.length - 1)) * 100 : 50;
-          const color = TONE[a.result] ?? "#6c7789";
+          const color = TONE[a.result] ?? "#94a3b8";
           return (
             <button key={a.id} type="button" className={`mt__node ${i === idx ? "is-active" : ""} ${i < idx ? "is-past" : ""}`}
               style={{ left: `${left}%`, ["--c" as string]: color }}
+              title={`${fmtDate(a.period_start)} → ${fmtDate(a.period_end)} · ${RESULT_LABEL[a.result] ?? humanize(a.result)}${a.summary?.loss_ha ? ` (${a.summary.loss_ha} ha)` : ""}`}
               aria-label={`${MON[m]} ${a.period_start.slice(0, 4)}: ${RESULT_LABEL[a.result] ?? humanize(a.result)}`}
               aria-current={i === idx || undefined} onClick={() => go(i)}>
               <i />
@@ -105,42 +174,6 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
             </button>
           );
         })}
-      </div>
-
-      <div className="mt__readout" aria-live="polite">
-        <div className="mt__count">PERIOD <b>{String(idx + 1).padStart(2, "0")}</b> / {String(items.length).padStart(2, "0")}</div>
-        <div className="mt__date" title={cur ? `Monitored: ${fmtDate(cur.period_start)} → ${fmtDate(cur.period_end)} · Checked ${fmtDateTime(cur.updated_at, { tz: true })}` : undefined}>
-          {cur ? `${fmtDate(cur.period_start).slice(0, -5)} → ${fmtDate(cur.period_end)}` : "–"}
-        </div>
-        {cur && (
-          <div className="mt__res">
-            <i style={{ background: TONE[cur.result] ?? "#6c7789" }} />
-            {RESULT_LABEL[cur.result] ?? humanize(cur.result)}
-            {lossHa != null && <span>· {lossHa} ha</span>}
-          </div>
-        )}
-        {(() => {
-          const o = shown && shown.id === cur?.id ? shown.overlay : undefined;
-          const note = !o ? "" : layers.ndvi && !o.ndvi_png ? "No NDVI layer: radar or cloudy period"
-            : layers.loss && !o.loss_png && !(layers.prior && cur?.summary?.prior_loss_ha) ? "No new forest loss this period"
-            : cur?.summary?.prior_loss_ha ? `${cur.summary.prior_loss_ha} ha of prior loss excluded` : "";
-          return <div className="mt__note" title={note || undefined}>{note || "\u00a0"}</div>;
-        })()}
-      </div>
-
-      <div className="mt__layers" role="group" aria-label="Map layers">
-        <button type="button" className={layers.loss ? "is-on" : ""} aria-pressed={layers.loss} onClick={() => layers.set("loss", !layers.loss)}
-          title="New forest loss detected during this period">
-          <i className="sw sw--loss" />New loss
-        </button>
-        <button type="button" className={layers.ndvi ? "is-on" : ""} aria-pressed={layers.ndvi} onClick={() => layers.set("ndvi", !layers.ndvi)}
-          title="Vegetation greenness index (Normalized Difference Vegetation Index)">
-          <i className="sw sw--ndvi" />NDVI
-        </button>
-        <button type="button" className={layers.prior ? "is-on" : ""} aria-pressed={layers.prior} onClick={() => layers.set("prior", !layers.prior)}
-          title="Forest loss recorded in earlier periods; excluded from future checks">
-          <i className="sw sw--prior" />Prior loss
-        </button>
       </div>
     </div>
   );

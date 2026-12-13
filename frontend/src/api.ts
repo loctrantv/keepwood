@@ -226,6 +226,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => req<Status>("/api/status"),
+  verifyAdmin: () => req<{ ok: boolean }>("/api/admin/verify"),
   parcels: () => req<Parcel[]>("/api/parcels"),
   createParcel: (name: string, geometry: Geometry, note?: string, source?: string) =>
     req<Parcel>("/api/parcels", { method: "POST", body: JSON.stringify({ name, geometry, note, source }) }),

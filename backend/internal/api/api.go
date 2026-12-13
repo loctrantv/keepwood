@@ -49,6 +49,7 @@ func (a *API) Router() http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/status", a.status)
 		r.Get("/stats", a.stats)
+		r.Get("/admin/verify", a.verifyAdmin)
 		r.Get("/parcels", a.listParcels)
 		r.With(a.rate).Post("/parcels", a.createParcel)
 		r.Get("/parcels/{id}", a.getParcel)
@@ -138,6 +139,18 @@ func clientIP(addr string) string {
 func (a *API) isAdmin(r *http.Request) bool {
 	t := r.Header.Get("X-Admin-Token")
 	return a.cfg.AdminToken != "" && subtle.ConstantTimeCompare([]byte(t), []byte(a.cfg.AdminToken)) == 1
+}
+
+func (a *API) verifyAdmin(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.AdminToken == "" {
+		writeErr(w, 503, "admin token is not configured on this server")
+		return
+	}
+	if !a.isAdmin(r) {
+		writeErr(w, 401, "invalid admin token")
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *API) rate(next http.Handler) http.Handler {
@@ -373,13 +386,13 @@ func (a *API) createParcel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) updateParcel(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdmin(r) {
+		writeErr(w, 403, "editing sites requires the admin token")
+		return
+	}
 	p, err := a.st.GetParcel(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		a.notFoundOr500(w, err)
-		return
-	}
-	if p.Kind == "preset" && !a.isAdmin(r) {
-		writeErr(w, 403, "editing reference sites requires the admin token")
 		return
 	}
 	var in struct {
@@ -449,13 +462,13 @@ func (a *API) cleanLossHistory(parcelID string) {
 }
 
 func (a *API) deleteParcel(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdmin(r) {
+		writeErr(w, 403, "deleting sites requires the admin token")
+		return
+	}
 	p, err := a.st.GetParcel(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		a.notFoundOr500(w, err)
-		return
-	}
-	if p.Kind == "preset" && !a.isAdmin(r) {
-		writeErr(w, 403, "deleting reference sites requires the admin token")
 		return
 	}
 	if err := a.st.DeleteParcel(r.Context(), p.ID); err != nil {
