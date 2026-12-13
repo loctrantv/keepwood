@@ -90,13 +90,6 @@ export interface Bundle {
   reason: string;
 }
 
-export interface ProgressStep {
-  ts: string;
-  stage: string;
-  pct: number;
-  message: string;
-}
-
 export interface JobProgress {
   id: string;
   kind: "analysis" | "period";
@@ -113,7 +106,6 @@ export interface JobProgress {
   started_at: string;
   updated_at: string;
   elapsed_s: number;
-  steps: ProgressStep[];
 }
 
 export interface Analysis {

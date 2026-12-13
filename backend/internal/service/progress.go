@@ -6,37 +6,25 @@ import (
 	"time"
 )
 
-const (
-	maxStepsPerJob   = 60
-	retainFinishedBy = 15 * time.Minute
-)
+const retainFinishedBy = 15 * time.Minute
 
-// ProgressStep is one timestamped milestone emitted while a satellite check or payout period is running.
-type ProgressStep struct {
-	TS      string `json:"ts"`
-	Stage   string `json:"stage"`
-	Pct     int    `json:"pct"`
-	Message string `json:"message"`
-}
-
-// JobStatus holds live processing state for one queued, running, or recently finished job.
+// JobStatus holds high-level live processing state for one queued, running, or recently finished job.
 type JobStatus struct {
-	ID          string         `json:"id"`
-	Kind        string         `json:"kind"` // analysis | period
-	AnalysisID  string         `json:"analysis_id,omitempty"`
-	PeriodID    string         `json:"period_id,omitempty"`
-	ParcelID    string         `json:"parcel_id"`
-	ParcelName  string         `json:"parcel_name"`
-	PeriodStart string         `json:"period_start"`
-	PeriodEnd   string         `json:"period_end"`
-	State       string         `json:"state"` // queued | running | done | failed
-	Stage       string         `json:"stage"`
-	Pct         int            `json:"pct"`
-	Message     string         `json:"message"`
-	StartedAt   string         `json:"started_at"`
-	UpdatedAt   string         `json:"updated_at"`
-	ElapsedSec  float64        `json:"elapsed_s"`
-	Steps       []ProgressStep `json:"steps"`
+	ID          string  `json:"id"`
+	Kind        string  `json:"kind"` // analysis | period
+	AnalysisID  string  `json:"analysis_id,omitempty"`
+	PeriodID    string  `json:"period_id,omitempty"`
+	ParcelID    string  `json:"parcel_id"`
+	ParcelName  string  `json:"parcel_name"`
+	PeriodStart string  `json:"period_start"`
+	PeriodEnd   string  `json:"period_end"`
+	State       string  `json:"state"` // queued | running | done | failed
+	Stage       string  `json:"stage"`
+	Pct         int     `json:"pct"`
+	Message     string  `json:"message"`
+	StartedAt   string  `json:"started_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	ElapsedSec  float64 `json:"elapsed_s"`
 	started     time.Time
 	finished    time.Time
 }
@@ -57,11 +45,6 @@ func (t *Tracker) Start(j JobStatus) {
 	ts := now.Format("2006-01-02T15:04:05.000Z")
 	j.StartedAt, j.UpdatedAt = ts, ts
 	j.started = now
-	if j.Message != "" {
-		j.Steps = []ProgressStep{{TS: ts, Stage: j.Stage, Pct: j.Pct, Message: j.Message}}
-	} else {
-		j.Steps = []ProgressStep{}
-	}
 	t.mu.Lock()
 	t.pruneLocked(now)
 	cp := j
@@ -92,10 +75,6 @@ func (t *Tracker) Update(id, state, stage string, pct int, message string) {
 	}
 	if message != "" {
 		j.Message = message
-		j.Steps = append(j.Steps, ProgressStep{TS: ts, Stage: j.Stage, Pct: j.Pct, Message: message})
-		if len(j.Steps) > maxStepsPerJob {
-			j.Steps = j.Steps[len(j.Steps)-maxStepsPerJob:]
-		}
 	}
 	j.UpdatedAt = ts
 	if state == "done" || state == "failed" {
@@ -137,7 +116,7 @@ func (t *Tracker) List() []*JobStatus {
 	out := make([]*JobStatus, 0, len(t.jobs))
 	for _, j := range t.jobs {
 		if j.Kind == "analysis" && j.PeriodID != "" {
-			continue // parent period job already carries live satellite progress
+			continue // parent period job already carries live progress
 		}
 		out = append(out, cloneJob(j))
 	}
@@ -170,6 +149,5 @@ func cloneJob(j *JobStatus) *JobStatus {
 	if !j.started.IsZero() {
 		cp.ElapsedSec = float64(end.Sub(j.started).Milliseconds()) / 1000
 	}
-	cp.Steps = append([]ProgressStep(nil), j.Steps...)
 	return &cp
 }

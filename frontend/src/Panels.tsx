@@ -104,25 +104,15 @@ export function analysisToJob(a: Analysis, parcelName = ""): JobProgress {
     stage: done ? "done" : failed ? "failed" : queued ? "queued" : "s2_period",
     pct: done ? 100 : queued ? 5 : 35,
     message: done
-      ? `${RESULT_LABEL[a.result] ?? humanize(a.result)}${a.reason ? `: ${a.reason}` : ""}`
+      ? RESULT_LABEL[a.result] ?? humanize(a.result)
       : failed
-        ? a.error || "Satellite check failed"
+        ? "Satellite check failed"
         : queued
-          ? "Queued — starting Sentinel-2 / Sentinel-1 / Landsat query..."
-          : "Fetching & processing Sentinel-2 optical, Sentinel-1 radar, and Landsat imagery...",
+          ? "Waiting to start"
+          : "Checking satellite imagery",
     started_at: a.created_at,
     updated_at: a.updated_at,
     elapsed_s: elapsed,
-    steps: [
-      {
-        ts: a.updated_at || a.created_at,
-        stage: queued ? "queued" : "s2_period",
-        pct: queued ? 5 : 35,
-        message: queued
-          ? "Analysis queued on server; waiting for satellite worker..."
-          : "Satellite worker is fetching scenes from Microsoft Planetary Computer...",
-      },
-    ],
   };
 }
 
@@ -132,26 +122,20 @@ export function periodToJob(p: Period, parcelName = ""): JobProgress {
   const startedMs = Date.parse(p.created_at);
   const elapsed = Number.isFinite(startedMs) ? Math.max(0, (Date.now() - startedMs) / 1000) : 0;
   const stageMap: Record<string, { stage: string; pct: number; msg: string }> = {
-    created: { stage: "queued", pct: 4, msg: "Opening payout period..." },
-    awaiting_invoice: { stage: "hold_invoice", pct: 6, msg: "Waiting for steward hold invoice..." },
-    invoice_created: { stage: "hold_invoice", pct: 10, msg: "Hold invoice issued; locking funds on Fiber..." },
-    funds_held: { stage: "funds_held", pct: 16, msg: "Funds locked in channel; starting satellite check..." },
-    analyzing: { stage: "s2_period", pct: 48, msg: "Fetching Sentinel-2 optical, Sentinel-1 radar & Landsat imagery..." },
-    analyzed: { stage: "anchor", pct: 84, msg: "Satellite check done; anchoring SHA-256 hash on CKB..." },
-    anchored: { stage: "settle", pct: 94, msg: "Anchored on CKB; settling or refunding Fiber hold invoice..." },
+    created: { stage: "queued", pct: 4, msg: "Waiting to start" },
+    awaiting_invoice: { stage: "hold_invoice", pct: 6, msg: "Waiting for steward invoice" },
+    invoice_created: { stage: "hold_invoice", pct: 10, msg: "Preparing payment lock" },
+    funds_held: { stage: "funds_held", pct: 16, msg: "Payment locked" },
+    analyzing: { stage: "s2_period", pct: 48, msg: "Checking satellite imagery" },
+    analyzed: { stage: "anchor", pct: 84, msg: "Recording proof on CKB" },
+    anchored: { stage: "settle", pct: 94, msg: "Finalizing payout" },
   };
   const busy = isBusyPeriod(p.state);
   const cur = stageMap[p.state] ?? {
     stage: p.state === "failed" ? "failed" : "done",
     pct: p.state === "failed" ? 0 : 100,
-    msg: p.error || stateLabel(p.state),
+    msg: p.state === "failed" ? "Payout failed" : stateLabel(p.state),
   };
-  const steps = (p.events ?? []).slice(-12).map((ev) => ({
-    ts: ev.ts,
-    stage: ev.kind,
-    pct: cur.pct,
-    message: `${eventLabel(ev.kind)}: ${ev.detail}`,
-  }));
   return {
     id: p.id,
     kind: "period",
@@ -168,7 +152,6 @@ export function periodToJob(p: Period, parcelName = ""): JobProgress {
     started_at: p.created_at,
     updated_at: p.updated_at,
     elapsed_s: elapsed,
-    steps,
   };
 }
 
@@ -857,20 +840,6 @@ export function AnalysisDetail({ id, initial, parcelName, onAnalysis, onOpenAnal
       {isBusyAnalysis(a) && (
         <LivePipeline progress={a.progress ?? analysisToJob(a, parcelName)} estimated={!a.progress} />
       )}
-      {!isBusyAnalysis(a) && a.progress && a.progress.steps.length > 0 && (
-        <Disclosure title="Processing log" count={a.progress.steps.length}>
-          <div className="disclosure-body">
-            <ul className="live-feed live-feed--compact">
-              {[...a.progress.steps].reverse().map((s, i) => (
-                <li key={i}>
-                  <Timestamp value={s.ts} seconds year={false} />
-                  <span>{s.message}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </Disclosure>
-      )}
       {!isBusyAnalysis(a) && (
         <Card title="Re-analyze" icon="refresh" subtitle="Run a fresh satellite check without locking funds">
           <div className="row gap wrap">
@@ -1051,15 +1020,37 @@ function VerifyBox({ analysis }: { analysis: Analysis }) {
 
 // ---------------------------------------------------------------- live satellite pipeline progress
 
-const SAT_STAGES: { id: string; label: string }[] = [
-  { id: "grid", label: "10 m grid & prior loss" },
-  { id: "s2_period", label: "Sentinel-2 optical (period)" },
-  { id: "s2_baseline", label: "Sentinel-2 optical (3-yr baseline)" },
-  { id: "s1_radar", label: "Sentinel-1 radar fallback" },
-  { id: "landsat", label: "Landsat 2015 history" },
-  { id: "bundle", label: "Overlays & SHA-256 report" },
+const LIVE_PHASES: { id: string; label: string }[] = [
+  { id: "imagery", label: "Imagery" },
+  { id: "baseline", label: "Baseline" },
+  { id: "report", label: "Report" },
 ];
-const STAGE_ORDER = ["queued", "hold_invoice", "funds_held", "grid", "s2_period", "s2_baseline", "s1_radar", "landsat", "bundle", "anchor", "settle", "refund", "done"];
+
+function phaseIndex(stage: string): number {
+  if (stage === "queued" || stage === "hold_invoice" || stage === "funds_held") return -1;
+  if (stage === "grid" || stage === "s2_period") return 0;
+  if (stage === "s2_baseline" || stage === "s1_radar" || stage === "landsat") return 1;
+  if (stage === "bundle") return 2;
+  return 3; // anchor / settle / refund / done
+}
+
+function shortStageMsg(stage: string, state: string): string {
+  if (state === "queued" || stage === "queued") return "Waiting to start…";
+  switch (stage) {
+    case "hold_invoice": return "Preparing payment lock…";
+    case "funds_held": return "Payment locked…";
+    case "grid": return "Preparing forest area…";
+    case "s2_period": return "Checking recent satellite imagery…";
+    case "s2_baseline": return "Comparing with multi-year baseline…";
+    case "s1_radar": return "Checking cloud-covered area with radar…";
+    case "landsat": return "Checking historical reference…";
+    case "bundle": return "Building map overlays & report…";
+    case "anchor": return "Recording proof on CKB…";
+    case "settle": return "Sending payout to steward…";
+    case "refund": return "Refunding locked payment…";
+    default: return "Analyzing forest imagery…";
+  }
+}
 
 function fmtElapsed(sec: number) {
   const s = Math.max(0, Math.floor(sec));
@@ -1080,44 +1071,30 @@ export function LivePipeline({ progress, estimated = false }: { progress: JobPro
   const elapsed = Number.isFinite(startedMs) && (progress.state === "running" || progress.state === "queued")
     ? Math.max(progress.elapsed_s, (nowMs - startedMs) / 1000)
     : progress.elapsed_s;
-  const curIdx = STAGE_ORDER.indexOf(progress.stage);
-  const radarSkipped = progress.steps.some((s) => s.stage === "s1_radar" && s.message.toLowerCase().includes("skipped"));
+  const curPhase = phaseIndex(progress.stage);
 
   return (
-    <Card title={progress.state === "queued" ? "Queued for analysis" : "Live processing"} icon="satellite" tone="accent"
-      subtitle={`${fmtElapsed(elapsed)} elapsed · updates live`}
+    <Card title={progress.state === "queued" ? "Queued" : "Analyzing forest"} icon="satellite" tone="accent"
+      subtitle={`${fmtElapsed(elapsed)} elapsed`}
       actions={<Badge tone="info" dot pulse>{estimated ? (progress.state === "queued" ? "Queued" : "Running") : `${progress.pct}%`}</Badge>}>
       <div className={`live-bar ${estimated ? "is-indet" : ""}`} role="progressbar" aria-valuenow={estimated ? undefined : progress.pct} aria-valuemin={0} aria-valuemax={100}>
-        <span style={estimated ? undefined : { width: `${Math.max(3, Math.min(100, progress.pct))}%` }} />
+        <span style={estimated ? undefined : { width: `${Math.max(4, Math.min(100, progress.pct))}%` }} />
       </div>
-      <div className="live-msg">{progress.message || "Preparing satellite query..."}</div>
+      <div className="live-status">{shortStageMsg(progress.stage, progress.state)}</div>
       <ol className="live-stages">
-        {SAT_STAGES.map((st) => {
-          const i = STAGE_ORDER.indexOf(st.id);
-          const skipped = st.id === "s1_radar" && radarSkipped;
-          const done = !estimated && !skipped && curIdx > i;
-          const active = !skipped && (estimated ? (progress.state === "running" && st.id === "s2_period") : curIdx === i);
+        {LIVE_PHASES.map((ph, i) => {
+          const done = !estimated && curPhase > i;
+          const active = estimated ? (progress.state === "running" && i === 0) : curPhase === i;
           return (
-            <li key={st.id} className={skipped ? "is-skip" : done ? "is-done" : active ? "is-active" : ""}>
+            <li key={ph.id} className={done ? "is-done" : active ? "is-active" : ""}>
               <span className="live-stages__dot">
-                {done ? <Icon name="check" size={11} /> : skipped ? "–" : active ? <span className="live-spin" /> : null}
+                {done ? <Icon name="check" size={11} /> : active ? <span className="live-spin" /> : null}
               </span>
-              <span>{st.label}</span>
-              {skipped && <em className="live-stages__tag">skipped</em>}
+              <span>{ph.label}</span>
             </li>
           );
         })}
       </ol>
-      {progress.steps.length > 0 && (
-        <ul className="live-feed" aria-live="polite">
-          {[...progress.steps].reverse().slice(0, 14).map((s, i) => (
-            <li key={`${s.ts}-${i}`}>
-              <Timestamp value={s.ts} seconds year={false} />
-              <span>{s.message}</span>
-            </li>
-          ))}
-        </ul>
-      )}
     </Card>
   );
 }

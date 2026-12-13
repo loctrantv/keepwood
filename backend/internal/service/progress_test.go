@@ -1,9 +1,6 @@
 package service
 
-import (
-	"fmt"
-	"testing"
-)
+import "testing"
 
 func TestTrackerLifecycleAndFiltering(t *testing.T) {
 	tr := NewTracker()
@@ -30,7 +27,7 @@ func TestTrackerLifecycleAndFiltering(t *testing.T) {
 		State:      "running",
 		Stage:      "s2_period",
 		Pct:        40,
-		Message:    "Reading Sentinel-2",
+		Message:    "Checking recent satellite imagery",
 	})
 	tr.Start(JobStatus{
 		ID:         "ana_solo",
@@ -40,23 +37,15 @@ func TestTrackerLifecycleAndFiltering(t *testing.T) {
 		State:      "running",
 		Stage:      "grid",
 		Pct:        12,
-		Message:    "Preparing grid",
+		Message:    "Preparing forest area",
 	})
 
-	tr.Update("per_1", "running", "s2_period", 50, "Scene 1/2")
+	tr.Update("per_1", "running", "s2_period", 50, "Checking recent satellite imagery")
 	tr.SetAnalysisID("per_1", "ana_child")
 
 	got := tr.Get("per_1")
-	if got == nil || got.AnalysisID != "ana_child" || got.Pct != 50 || len(got.Steps) != 2 {
+	if got == nil || got.AnalysisID != "ana_child" || got.Pct != 50 {
 		t.Fatalf("unexpected job snapshot: %+v", got)
-	}
-
-	// Ensure step history is capped at maxStepsPerJob.
-	for i := 0; i < maxStepsPerJob+10; i++ {
-		tr.Update("ana_solo", "running", "s2_period", 20, fmt.Sprintf("step %d", i))
-	}
-	if s := tr.Get("ana_solo"); len(s.Steps) != maxStepsPerJob {
-		t.Fatalf("expected %d capped steps, got %d", maxStepsPerJob, len(s.Steps))
 	}
 
 	// Finish ana_solo and verify List() sorts running before done and omits child analysis.

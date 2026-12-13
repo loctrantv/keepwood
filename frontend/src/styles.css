@@ -295,13 +295,11 @@ p { margin: 0; }
 .live-banner__top b { font-family: var(--font-display); font-size: 13px; font-weight: 650; color: var(--text); }
 .live-banner__meta { font-size: 11px; color: var(--accent-2); font-variant-numeric: tabular-nums; }
 .live-banner__msg { font-size: 11.5px; color: var(--text-2); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.live-msg {
-  font-size: 13.5px; font-weight: 550; color: var(--text); line-height: 1.45;
-  padding: 8px 10px; border-radius: var(--r);
-  background: rgba(34, 211, 238, .07); border: 1px solid rgba(34, 211, 238, .22);
+.live-status {
+  font-size: 13.5px; color: var(--text-2); line-height: 1.45;
 }
 .live-stages {
-  list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px;
+  list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
 }
 .live-stages li {
   display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-3); min-width: 0;
@@ -324,16 +322,6 @@ p { margin: 0; }
   animation: live-rot .75s linear infinite;
 }
 @keyframes live-rot { to { transform: rotate(360deg); } }
-.live-feed {
-  list-style: none; margin: 0; padding: 8px 10px; max-height: 176px; overflow-y: auto;
-  border-radius: var(--r); background: var(--bg); border: 1px solid var(--border);
-  display: flex; flex-direction: column; gap: 5px; font-size: 12.5px;
-}
-.live-feed--compact { max-height: 220px; border-radius: 0 0 var(--r) var(--r); border: 0; border-top: 1px solid var(--border); }
-.live-feed li { display: grid; grid-template-columns: 82px 1fr; gap: 8px; line-height: 1.4; align-items: baseline; }
-.live-feed time { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
-.live-feed span { color: var(--text-2); word-break: break-word; }
-.live-feed li:first-child span { color: var(--text); }
 
 /* ---------------------------------------------------------------- verification checks */
 .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; }
@@ -946,8 +934,6 @@ p { margin: 0; }
 
 @media (max-width: 520px) {
   .grid-form { grid-template-columns: 1fr; }
-  .live-stages { grid-template-columns: 1fr; }
-  .live-feed li { grid-template-columns: 1fr; gap: 1px; }
   .log li { grid-template-columns: 1fr; gap: 2px; }
   .mt__range { display: none; }
   .mt__node:nth-of-type(even) .mt__lbl { opacity: 0; }

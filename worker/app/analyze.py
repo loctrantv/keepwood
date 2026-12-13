@@ -174,17 +174,15 @@ def s2_composite(catalog, geom, grid, start, end, windows=None, emit=None, stage
     each window are taken in turn, so every window contributes."""
     q = {"eo:cloud_cover": {"lt": 80}}
     key = lambda it: (it.properties.get("eo:cloud_cover", 100), it.id)  # noqa: E731
-    label = "Sentinel-2 optical (3-yr baseline)" if windows and len(windows) > 1 else "Sentinel-2 optical (period)"
+    label = "Comparing with multi-year baseline" if windows and len(windows) > 1 else "Checking recent satellite imagery"
     if emit:
-        emit(stage, pct_range[0], f"{label}: searching Planetary Computer STAC...")
+        emit(stage, pct_range[0], label)
     if windows and len(windows) > 1:
         lists = [sorted(items(catalog, "sentinel-2-l2a", geom, s_, e_, q), key=key) for s_, e_ in windows]
         cands = [it for group in zip(*[l + [None] * (max(map(len, lists)) - len(l)) for l in lists]) for it in group if it]
     else:
         cands = sorted(items(catalog, "sentinel-2-l2a", geom, start, end, q), key=key)
     shortlist = cands[:MAX_S2_ITEMS]
-    if emit:
-        emit(stage, pct_range[0] + 2, f"{label}: found {len(cands)} candidate scenes (reading up to {min(len(shortlist), MAX_S2_DATES)} dates)")
     by_date, used = {}, []
     for idx, it in enumerate(shortlist, 1):
         day = it.properties["datetime"][:10]
@@ -192,15 +190,12 @@ def s2_composite(catalog, geom, grid, start, end, windows=None, emit=None, stage
             continue
         p_now = pct_range[0] + int((pct_range[1] - pct_range[0]) * (idx / max(1, len(shortlist))))
         cc = it.properties.get("eo:cloud_cover")
-        cc_txt = f"{round(cc)}% cloud" if cc is not None else "cloud n/a"
         if emit:
-            emit(stage, p_now, f"{label}: reading {idx}/{len(shortlist)} · {it.id[:32]} ({day}, {cc_txt})")
+            emit(stage, p_now, label)
         scl = read(it.assets["SCL"].href, grid, Resampling.nearest, nodata=0)
         clean = np.isin(scl, S2_CLEAN_SCL) & ~dilate(np.isin(scl, S2_CLOUD_SCL), CLOUD_BUFFER_PX) & grid.inside
         raw_share = float(clean.sum() / grid.inside.sum())
         if raw_share < MIN_SCENE_CLEAN:
-            if emit:
-                emit(stage, p_now, f"{label}: skipped {it.id[:28]} ({raw_share:.0%} clear < {MIN_SCENE_CLEAN:.0%})")
             continue
         try:
             pb = float(it.properties.get("s2:processing_baseline") or 0)
@@ -218,11 +213,9 @@ def s2_composite(catalog, geom, grid, start, end, windows=None, emit=None, stage
         used.append({"id": it.id, "datetime": it.properties["datetime"],
                      "cloud_cover": cc,
                      "clean_share": cs})
-        if emit:
-            emit(stage, p_now, f"{label}: accepted {it.id[:28]} ({day} · {cs:.0%} clear after haze mask)")
     if not by_date:
         if emit:
-            emit(stage, pct_range[1], f"{label}: no usable cloud-free scenes found")
+            emit(stage, pct_range[1], label)
         return np.full((grid.height, grid.width), np.nan, "float32"), used, np.zeros((grid.height, grid.width), "int16")
     stack = np.stack(list(by_date.values()))
     nobs = np.isfinite(stack).sum(axis=0).astype("int16")
@@ -231,19 +224,17 @@ def s2_composite(catalog, geom, grid, start, end, windows=None, emit=None, stage
     need = MIN_OBS if len(by_date) >= MIN_OBS else 1
     comp = np.where(nobs >= need, comp, np.nan)
     if emit:
-        emit(stage, pct_range[1], f"{label}: composited {len(used)} scenes across {len(by_date)} dates")
+        emit(stage, pct_range[1], label)
     return comp, used, nobs
 
 
 def landsat_composite(catalog, geom, grid, start, end, emit=None):
     if emit:
-        emit("landsat", 84, f"Landsat {start.year} history: searching STAC...")
+        emit("landsat", 84, "Checking historical forest reference")
     cands = items(catalog, "landsat-c2-l2", geom, start, end,
                   {"eo:cloud_cover": {"lt": 60}, "platform": {"in": ["landsat-8", "landsat-9"]}})
     cands.sort(key=lambda it: (it.properties.get("eo:cloud_cover", 100), it.id))
     shortlist = cands[:4]
-    if emit:
-        emit("landsat", 86, f"Landsat {start.year} history: reading {len(shortlist)} scenes")
     stack, used = [], []
     for idx, it in enumerate(shortlist, 1):
         qa = read(it.assets["qa_pixel"].href, grid, Resampling.nearest, nodata=1).astype("uint16")
@@ -259,17 +250,17 @@ def landsat_composite(catalog, geom, grid, start, end, emit=None):
         used.append({"id": it.id, "datetime": it.properties["datetime"],
                      "cloud_cover": it.properties.get("eo:cloud_cover")})
         if emit:
-            emit("landsat", 86 + idx * 2, f"Landsat {start.year}: processed {idx}/{len(shortlist)} · {it.id[:26]}")
+            emit("landsat", 84 + idx * 2, "Checking historical forest reference")
     if not stack:
         return None, used
     with np.errstate(all="ignore"):
         return np.nanmedian(np.stack(stack), axis=0), used
 
 
-def s1_vh_db(catalog, geom, grid, start, end, emit=None, label="Sentinel-1 radar", pct_range=(68, 76)):
+def s1_vh_db(catalog, geom, grid, start, end, emit=None, label="Checking cloud-covered area with radar", pct_range=(68, 76)):
     """Per-pixel temporal median of VH backscatter in dB (median also damps speckle)."""
     if emit:
-        emit("s1_radar", pct_range[0], f"{label}: searching Sentinel-1 RTC scenes...")
+        emit("s1_radar", pct_range[0], label)
     cands = items(catalog, "sentinel-1-rtc", geom, start, end)
     cands.sort(key=lambda it: it.id)
     shortlist = cands[:6]
@@ -279,7 +270,7 @@ def s1_vh_db(catalog, geom, grid, start, end, emit=None, label="Sentinel-1 radar
             continue
         p_now = pct_range[0] + int((pct_range[1] - pct_range[0]) * (idx / max(1, len(shortlist))))
         if emit:
-            emit("s1_radar", p_now, f"{label}: reading VH scene {idx}/{len(shortlist)} · {it.id[:28]}")
+            emit("s1_radar", p_now, label)
         vh = read(it.assets["vh"].href, grid, Resampling.bilinear)
         ok = np.isfinite(vh) & (vh > 0) & grid.inside
         if ok.sum() < 10:
@@ -352,7 +343,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         if on_progress:
             on_progress(stage, pct, message)
 
-    emit("grid", 3, f"Validating parcel geometry ({period_start.isoformat()} → {period_end.isoformat()})")
+    emit("grid", 5, "Preparing forest area")
     geom = shape(load_aoi(aoi_obj))
     km2 = area_km2(geom)
     if km2 > MAX_AREA_KM2:
@@ -373,8 +364,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     aoi_sha = hashlib.sha256(canonical(mapping(geom))).hexdigest()
     prior, hist = loss_history.state(parcel_id, aoi_sha, period_start, shape2)
     prior &= grid.inside
-    prior_ha_init = round(float(prior.sum() * grid.pixel_ha), 1)
-    emit("grid", 8, f"10 m grid ready: {grid.width}×{grid.height} px ({round(km2 * 100):,} ha) · {len(hist['periods'])} earlier periods ({prior_ha_init} ha prior loss)")
+    emit("grid", 9, "Preparing forest area")
 
     cur, cur_used, _ = s2_composite(cat, geom, grid, period_start, period_end, emit=emit, stage="s2_period", pct_range=(10, 35))
     base, base_used, _ = s2_composite(cat, geom, grid, baseline_start, baseline_end, windows=base_windows, emit=emit, stage="s2_baseline", pct_range=(36, 62))
@@ -396,8 +386,8 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
 
     def radar_change():
         if "d" not in vh_cache:
-            vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end, emit=emit, label="Sentinel-1 radar (period)", pct_range=(68, 75))
-            vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end, emit=emit, label="Sentinel-1 radar (baseline)", pct_range=(75, 82))
+            vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end, emit=emit, label="Checking cloud-covered area with radar", pct_range=(68, 75))
+            vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end, emit=emit, label="Comparing radar baseline", pct_range=(75, 82))
             vh_cache.update(cur=vh_cur, base=vh_base, s1_cur=s1_cur, s1_base=s1_base,
                             d=(vh_cur - vh_base) if vh_cur is not None and vh_base is not None else None)
         return vh_cache["d"]
@@ -436,7 +426,6 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
 
     status, reason = None, None
     if optical:
-        emit("s1_radar", 66, f"Optical sufficient ({clean_share:.0%} clear, {compared_share:.0%} comparable) — Sentinel-1 radar fallback skipped")
         if s2["largest_patch_ha"] >= PATCH_HA_MIN or s2["loss_share"] >= LOSS_SHARE_MIN:
             status = "needs_review"
             reason = (f"Sentinel-2: {s2['loss_ha']} ha of new forest loss (NDVI drop >= {NDVI_DROP}), "
@@ -446,14 +435,14 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             reason = (f"Sentinel-2: {clean_share:.0%} cloud-free, no new forest loss above the thresholds "
                       f"(scattered change {s2['loss_ha']} ha)")
     else:
-        emit("s1_radar", 64, f"Optical only {clean_share:.0%} clear ({compared_share:.0%} comparable) — switching to Sentinel-1 radar")
+        emit("s1_radar", 64, "Cloud cover detected — checking with radar")
         # Test radar only inside forest: the optical baseline's forest, or if that is too cloudy, forest seen in
         # the 12 months before the period. Water and tidal flats change backscatter with the water level.
         mask_src = "baseline_sentinel2"
         if (base_ok.sum() / n_inside) >= MIN_CLEAN:
             radar_mask = (base >= FOREST_NDVI) & base_ok
         else:
-            emit("s1_radar", 66, f"Baseline optical cloudy — building 365-day forest mask for radar...")
+            emit("s1_radar", 66, "Checking cloud-covered area with radar")
             yr, _, _ = s2_composite(cat, geom, grid, period_start - timedelta(days=FOREST_MASK_DAYS), period_start)
             yr_ok = np.isfinite(yr) & grid.inside
             if yr_ok.sum() / n_inside >= MIN_CLEAN:
@@ -555,7 +544,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "status": status,
         "reason": reason,
     }
-    emit("bundle", 95, "Computing carbon estimate, rendering map overlays & hashing canonical Evidence Bundle...")
+    emit("bundle", 95, "Preparing map overlays & verification report")
     digest = hashlib.sha256(canonical(bundle)).hexdigest()
     if parcel_id and record_history:
         flag = (loss if status != "cloud_gap" else np.zeros(shape2, bool)) & grid.inside
@@ -573,7 +562,7 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             "prior_png": png(prior, "prior") if prior.any() else None,
         },
     }
-    emit("bundle", 100, f"Done · {status} · SHA-256 {digest[:12]}…")
+    emit("bundle", 100, "Verification report ready")
     return out
 
 

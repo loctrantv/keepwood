@@ -81,20 +81,20 @@ func (s *Service) QueueAnalysis(ctx context.Context, p *store.Parcel, start, end
 	s.Progress.Start(JobStatus{
 		ID: a.ID, Kind: "analysis", AnalysisID: a.ID, ParcelID: p.ID, ParcelName: p.Name,
 		PeriodStart: start, PeriodEnd: end, State: "queued", Stage: "queued", Pct: 0,
-		Message: "Waiting in analysis queue...",
+		Message: "Waiting to start",
 	})
 	ac := *a
 	err := s.enqueue(func(ctx context.Context) {
 		// Standalone analyses ("Analyze only") read prior loss history for display, but do not mutate it.
 		if err := s.runAnalysis(ctx, p, &ac, false, ""); err == nil && anchor {
-			s.Progress.Update(ac.ID, "running", "anchor", 98, "Anchoring Evidence Bundle SHA-256 on CKB testnet...")
+			s.Progress.Update(ac.ID, "running", "anchor", 98, "Recording proof on CKB")
 			if aerr := s.anchorAnalysis(ctx, &ac); aerr != nil {
-				s.Progress.Update(ac.ID, "failed", "anchor", 98, "Anchor failed: "+aerr.Error())
+				s.Progress.Update(ac.ID, "failed", "anchor", 98, "Proof recording failed")
 				return
 			}
-			s.Progress.Update(ac.ID, "done", "done", 100, "Anchored on CKB testnet ("+ac.AnchorTx+")")
+			s.Progress.Update(ac.ID, "done", "done", 100, ResultLabel(ac.Result))
 		} else if err == nil {
-			s.Progress.Update(ac.ID, "done", "done", 100, ResultLabel(ac.Result)+": "+ac.Reason)
+			s.Progress.Update(ac.ID, "done", "done", 100, ResultLabel(ac.Result))
 		}
 	})
 	if err != nil {
@@ -109,9 +109,9 @@ func (s *Service) QueueAnalysis(ctx context.Context, p *store.Parcel, start, end
 func (s *Service) runAnalysis(ctx context.Context, p *store.Parcel, a *store.Analysis, recordHistory bool, periodID string) error {
 	a.Job = "running"
 	_ = s.Store.SaveAnalysis(ctx, a)
-	s.Progress.Update(a.ID, "running", "grid", 2, "Starting satellite check...")
+	s.Progress.Update(a.ID, "running", "grid", 2, "Preparing forest area")
 	if periodID != "" {
-		s.Progress.Update(periodID, "running", "grid", 15, "Starting satellite check...")
+		s.Progress.Update(periodID, "running", "grid", 15, "Preparing forest area")
 	}
 	actx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
@@ -128,7 +128,7 @@ func (s *Service) runAnalysis(ctx context.Context, p *store.Parcel, a *store.Ana
 	if err != nil {
 		a.Job, a.Error = "failed", err.Error()
 		_ = s.Store.SaveAnalysis(ctx, a)
-		s.Progress.Update(a.ID, "failed", "error", -1, err.Error())
+		s.Progress.Update(a.ID, "failed", "error", -1, "Satellite check failed")
 		slog.Error("analysis failed", "id", a.ID, "err", err)
 		return err
 	}
@@ -217,7 +217,7 @@ func (s *Service) QueuePeriod(ctx context.Context, p *store.Parcel, start, end s
 	s.Progress.Start(JobStatus{
 		ID: per.ID, Kind: "period", PeriodID: per.ID, ParcelID: p.ID, ParcelName: p.Name,
 		PeriodStart: start, PeriodEnd: end, State: "queued", Stage: "queued", Pct: 0,
-		Message: "Waiting in payout queue...",
+		Message: "Waiting to start",
 	})
 	perCopy := *per
 	if err := s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, &perCopy) }); err != nil {
@@ -232,7 +232,7 @@ func (s *Service) fail(ctx context.Context, per *store.Period, err error) {
 	per.State, per.Error = "failed", err.Error()
 	_ = s.Store.SavePeriod(ctx, per)
 	s.Store.AddEvent(ctx, per.ID, "failed", err.Error())
-	s.Progress.Update(per.ID, "failed", "failed", -1, err.Error())
+	s.Progress.Update(per.ID, "failed", "failed", -1, "Payout failed")
 	slog.Error("period failed", "id", per.ID, "err", err)
 }
 
@@ -254,7 +254,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	amt := asset.Format(uint64(per.Amount))
 
 	own := per.StewardMode == ModeOwnNode
-	s.Progress.Update(per.ID, "running", "hold_invoice", 5, "Issuing Fiber hold invoice for "+amt+"...")
+	s.Progress.Update(per.ID, "running", "hold_invoice", 5, "Preparing payment lock")
 	// 1. Steward creates a hold invoice locked to Keepwood's payment hash (own node: already submitted).
 	if !own {
 		inv, err := s.Steward.NewHoldInvoice(ctx, asset, uint64(per.Amount), per.PaymentHash,
@@ -268,7 +268,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	}
 
 	// 2. Funder pays through the hub; the steward node receives the TLC (tagged with Keepwood custom_records) but cannot claim it yet.
-	s.Progress.Update(per.ID, "running", "funds_held", 10, "Locking "+amt+" through Fiber route funder → hub → steward...")
+	s.Progress.Update(per.ID, "running", "funds_held", 10, "Locking payment ("+amt+")")
 	rec := fmt.Sprintf("KWD1|%s|%s|%s..%s", per.ID, p.ID, per.PeriodStart, per.PeriodEnd)
 	_, tagged, err := s.Funder.SendPaymentWithRecords(ctx, per.Invoice, map[string]string{fiber.CustomRecordKey: fiber.EncodeRecord(rec)})
 	if err != nil {
@@ -304,18 +304,18 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 	s.Progress.Start(JobStatus{
 		ID: a.ID, Kind: "analysis", AnalysisID: a.ID, PeriodID: per.ID, ParcelID: p.ID, ParcelName: p.Name,
 		PeriodStart: per.PeriodStart, PeriodEnd: per.PeriodEnd, State: "running", Stage: "grid", Pct: 2,
-		Message: "Starting satellite check for payout period...",
+		Message: "Preparing forest area",
 	})
 	s.set(ctx, per, "analyzing", "analysis_started", "querying Sentinel-2 / Sentinel-1 / Landsat")
 	if err := s.runAnalysis(ctx, p, a, true, per.ID); err != nil {
 		s.refund(ctx, per, "analysis failed: "+err.Error())
 		return
 	}
-	s.Progress.Update(a.ID, "done", "done", 100, ResultLabel(a.Result)+": "+a.Reason)
+	s.Progress.Update(a.ID, "done", "done", 100, ResultLabel(a.Result))
 	s.set(ctx, per, "analyzed", "analysis_done", fmt.Sprintf("%s: %s (bundle sha256 %s)", ResultLabel(a.Result), a.Reason, a.BundleSHA256))
 
 	// 4. Anchor the bundle hash on CKB before money moves, so the decision is publicly checkable.
-	s.Progress.Update(per.ID, "running", "anchor", 86, "Anchoring SHA-256 proof on CKB testnet...")
+	s.Progress.Update(per.ID, "running", "anchor", 86, "Recording proof on CKB")
 	if err := s.anchorAnalysis(ctx, a); err != nil {
 		s.refund(ctx, per, "anchor failed: "+err.Error())
 		return
@@ -337,7 +337,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		return
 	}
 	if Verified(a.Result) {
-		s.Progress.Update(per.ID, "running", "settle", 95, "Revealing release secret & settling "+amt+" to steward...")
+		s.Progress.Update(per.ID, "running", "settle", 95, "Sending payout to steward")
 		if err := s.Steward.SettleInvoice(ctx, per.PaymentHash, per.Preimage); err != nil {
 			s.refund(ctx, per, "settle failed: "+err.Error())
 			return
@@ -347,7 +347,7 @@ func (s *Service) runPeriod(ctx context.Context, p *store.Parcel, per *store.Per
 		s.Progress.Update(per.ID, "done", "done", 100, "Paid "+amt+" to steward")
 		return
 	}
-	s.Progress.Update(per.ID, "running", "refund", 95, "Cancelling hold invoice & refunding funder...")
+	s.Progress.Update(per.ID, "running", "refund", 95, "Refunding locked payment")
 	s.refund(ctx, per, ResultLabel(a.Result)+": "+a.Reason)
 }
 
@@ -370,7 +370,7 @@ func (s *Service) refund(ctx context.Context, per *store.Period, why string) {
 	if per.StewardMode == ModeOwnNode { // Keepwood cannot cancel the steward's invoice: withhold the preimage
 		s.set(ctx, per, "withheld", "preimage_withheld", why+
 			". Preimage withheld: the funder is refunded when the invoice is cancelled or expires")
-		s.Progress.Update(per.ID, "done", "done", 100, "Release secret withheld: "+why)
+		s.Progress.Update(per.ID, "done", "done", 100, "Release secret withheld")
 		s.watchOwnNode(per)
 		return
 	}
@@ -379,7 +379,7 @@ func (s *Service) refund(ctx context.Context, per *store.Period, why string) {
 		return
 	}
 	s.set(ctx, per, "refunded", "refunded", "invoice cancelled, funder refunded: "+why)
-	s.Progress.Update(per.ID, "done", "done", 100, "Refunded to funder ("+why+")")
+	s.Progress.Update(per.ID, "done", "done", 100, "Refunded to funder")
 }
 
 func (s *Service) waitInvoice(ctx context.Context, hash, want string, max time.Duration) error {
@@ -457,7 +457,7 @@ func (s *Service) SubmitInvoice(ctx context.Context, per *store.Period, invoice 
 	s.Progress.Start(JobStatus{
 		ID: per.ID, Kind: "period", PeriodID: per.ID, ParcelID: p.ID, ParcelName: p.Name,
 		PeriodStart: per.PeriodStart, PeriodEnd: per.PeriodEnd, State: "queued", Stage: "hold_invoice", Pct: 5,
-		Message: "Steward invoice verified; queued to lock funds...",
+		Message: "Waiting to lock payment",
 	})
 	perCopy := *per
 	if err := s.enqueue(func(ctx context.Context) { s.runPeriod(ctx, p, &perCopy) }); err != nil {

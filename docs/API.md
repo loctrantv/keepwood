@@ -6,7 +6,7 @@ Base: `http://<server>:8790`. CORS theo `KW_CORS_ORIGINS`. Các lệnh POST gi�
 |---|---|---|
 | GET | `/health` | Kiểm tra sống |
 | GET | `/api/status` | 3 node Fiber, kênh và số dư theo tài sản (`asset`, `local`, `remote`), `assets` (CKB/SUSD/RUSD, `route_ready` khi cả tuyến funder → hub → steward có kênh sẵn sàng), ví anchor, worker |
-| GET | `/api/jobs` | Danh sách tiến trình phân tích / kỳ thanh toán đang chạy, chờ chạy và vừa hoàn thành (trong 15 phút), gồm `pct`, `stage`, `message`, `elapsed_s` và mảng `steps` từng bước đọc ảnh vệ tinh |
+| GET | `/api/jobs` | Danh sách tiến trình phân tích / kỳ thanh toán đang chạy, chờ chạy và vừa hoàn thành (trong 15 phút), chỉ gồm trạng thái tổng quan (`state`, `stage`, `pct`, `message`, `elapsed_s`) |
 | GET | `/api/admin/verify` | Kiểm tra `X-Admin-Token` (dùng bởi trang quản trị ẩn `/#manage`) |
 | GET | `/api/parcels` | Danh sách khu (preset trước, kèm `geometry`, số lượt kiểm/kỳ và kết quả mới nhất) |
 | POST | `/api/parcels` | `{name, note?, source?, geometry}` GeoJSON Polygon/MultiPolygon/Feature, 1–12.000 ha |
