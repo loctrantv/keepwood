@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Analysis, Layers, RESULT_LABEL, api, humanize } from "./api";
-import { Icon } from "./ui";
+import { Icon, fmtDate, fmtDateTime } from "./ui";
 
 /** Status colors (same as the payout strip); shipped with a label in the readout, never color alone. */
 const TONE: Record<string, string> = {
@@ -109,7 +109,9 @@ export default function MapTimeline({ parcelId, layers, onSelect }: Props) {
 
       <div className="mt__readout" aria-live="polite">
         <div className="mt__count">PERIOD <b>{String(idx + 1).padStart(2, "0")}</b> / {String(items.length).padStart(2, "0")}</div>
-        <div className="mt__date">{cur ? `${MON[+cur.period_start.slice(5, 7) - 1]} ${cur.period_start.slice(0, 4)}` : "–"}</div>
+        <div className="mt__date" title={cur ? `Monitored: ${fmtDate(cur.period_start)} → ${fmtDate(cur.period_end)} · Checked ${fmtDateTime(cur.updated_at, { tz: true })}` : undefined}>
+          {cur ? `${fmtDate(cur.period_start).slice(0, -5)} → ${fmtDate(cur.period_end)}` : "–"}
+        </div>
         {cur && (
           <div className="mt__res">
             <i style={{ background: TONE[cur.result] ?? "#6c7789" }} />

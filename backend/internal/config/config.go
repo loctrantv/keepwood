@@ -17,6 +17,7 @@ type Config struct {
 	CORSOrigins   []string // allowed origins, "*" for any
 	ExplorerTx    string   // explorer URL prefix for tx hashes
 	AdminToken    string   // X-Admin-Token value that skips the rate limit (seeding scripts); empty = off
+	LossDir       string   // worker loss-history directory (cleaned when a parcel is reset or deleted)
 	// escrow: the funder's L1 wallet key, Keepwood's co-signing key, default tranche destination
 	EscrowFunderKey string
 	EscrowKey       string
@@ -54,6 +55,7 @@ func Load() Config {
 		CORSOrigins:     splitCSV(env("KW_CORS_ORIGINS", "*")),
 		ExplorerTx:      env("KW_EXPLORER_TX", "https://testnet.explorer.nervos.org/transaction/"),
 		AdminToken:      env("KW_ADMIN_TOKEN", ""),
+		LossDir:         env("KW_LOSS_DIR", "data/loss"),
 		EscrowFunderKey: env("KW_ESCROW_FUNDER_KEY_FILE", "data/funder.key"),
 		EscrowKey:       env("KW_ESCROW_KEY_FILE", "data/escrow.key"),
 		EscrowPayout:    env("KW_ESCROW_PAYOUT", ""),

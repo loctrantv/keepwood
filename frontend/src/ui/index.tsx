@@ -222,17 +222,106 @@ export function Select<T extends string>({ value, options, onChange, id, placeho
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const pad = (n: number) => String(n).padStart(2, "0");
 const iso = (y: number, m: number, d: number) => `${y}-${pad(m + 1)}-${pad(d)}`;
+
+/** Today's calendar date in the user's local timezone (YYYY-MM-DD). */
+export function localTodayISO(): string {
+  const n = new Date();
+  return iso(n.getFullYear(), n.getMonth(), n.getDate());
+}
+
+/** Local timezone offset label, e.g. "UTC+7", "UTC-5", "UTC". */
+export function localTzLabel(): string {
+  const off = -new Date().getTimezoneOffset();
+  if (off === 0) return "UTC";
+  const sign = off > 0 ? "+" : "-";
+  const abs = Math.abs(off);
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  return m ? `UTC${sign}${h}:${pad(m)}` : `UTC${sign}${h}`;
+}
+
 export const fmtDate = (s: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   const [y, m, d] = s.split("-").map(Number);
   return `${d} ${MONTHS[m - 1].slice(0, 3)} ${y}`;
 };
 
+/** Inclusive calendar days between two YYYY-MM-DD dates. */
+export function periodDays(start: string, end: string): number {
+  const a = Date.parse(`${start}T00:00:00Z`);
+  const b = Date.parse(`${end}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return 0;
+  return Math.round((b - a) / 86400000) + 1;
+}
+
+/** Format an ISO-8601 timestamp in the user's local timezone. */
+export function fmtDateTime(ts?: string | null, opts?: { seconds?: boolean; year?: boolean; tz?: boolean }): string {
+  if (!ts) return "–";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  const mon = MONTHS[d.getMonth()].slice(0, 3);
+  const datePart = opts?.year === false ? `${d.getDate()} ${mon}` : `${d.getDate()} ${mon} ${d.getFullYear()}`;
+  const timePart = opts?.seconds
+    ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${datePart}, ${timePart}${opts?.tz ? ` ${localTzLabel()}` : ""}`;
+}
+
+/** Exact UTC timestamp for tooltips: "2026-12-13 08:16:04 UTC". */
+export function fmtUtcDateTime(ts?: string | null): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+}
+
+/** Short relative age ("just now", "5m ago", "2h ago", "3d ago"). */
+export function fmtRelative(ts?: string | null): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  const sec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (sec < 0) return fmtDateTime(ts, { year: false });
+  if (sec < 45) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const day = Math.floor(hr / 24);
+  if (day < 30) return `${day}d ago`;
+  return fmtDateTime(ts, { year: true });
+}
+
+/** Full calendar month range `monthsAgo` months before today (1 = last full month). */
+export function monthRange(monthsAgo = 1): { start: string; end: string } {
+  const n = new Date();
+  const d0 = new Date(n.getFullYear(), n.getMonth() - monthsAgo, 1);
+  const d1 = new Date(d0.getFullYear(), d0.getMonth() + 1, 0);
+  return { start: iso(d0.getFullYear(), d0.getMonth(), 1), end: iso(d1.getFullYear(), d1.getMonth(), d1.getDate()) };
+}
+
+/** Rolling N-day range ending today in local time. */
+export function rollingRange(days = 30): { start: string; end: string } {
+  const n = new Date();
+  const d0 = new Date(n.getFullYear(), n.getMonth(), n.getDate() - (days - 1));
+  return { start: iso(d0.getFullYear(), d0.getMonth(), d0.getDate()), end: iso(n.getFullYear(), n.getMonth(), n.getDate()) };
+}
+
+export function Timestamp({ value, seconds, year = true, tz, relative }: {
+  value?: string | null; seconds?: boolean; year?: boolean; tz?: boolean; relative?: boolean;
+}) {
+  if (!value) return <span className="kw-muted">–</span>;
+  const fullLocal = fmtDateTime(value, { seconds: true, year: true, tz: true });
+  const utc = fmtUtcDateTime(value);
+  const text = relative ? fmtRelative(value) : fmtDateTime(value, { seconds, year, tz });
+  return <time dateTime={value} title={`${fullLocal} · ${utc}`}>{text}</time>;
+}
+
 export function DatePicker({ value, onChange, min = "2018-01-01", max, id }: {
   value: string; onChange: (v: string) => void; min?: string; max?: string; id?: string;
 }) {
   const { open, setOpen, root, place } = usePopover();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayISO();
   const maxD = max ?? today;
   const [y0, m0] = (value || today).split("-").map(Number);
   const [view, setView] = useState({ y: y0, m: m0 - 1 });

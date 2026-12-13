@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapView from "./MapView";
+import ManageSites from "./ManageSites";
 import Notice, { NOTICE_KEY } from "./Notice";
 import StatsPage from "./Stats";
 import MapTimeline from "./MapTimeline";
@@ -25,13 +26,14 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [apiDown, setApiDown] = useState(false);
   const [view, setView] = useState<View>({ kind: "intro" });
-  const [page, setPageState] = useState<"map" | "impact">(() => (location.hash === "#impact" ? "impact" : "map"));
-  const setPage = useCallback((p: "map" | "impact") => {
+  const hashPage = (): "map" | "manage" | "impact" => (location.hash === "#impact" ? "impact" : location.hash === "#manage" ? "manage" : "map");
+  const [page, setPageState] = useState<"map" | "manage" | "impact">(hashPage);
+  const setPage = useCallback((p: "map" | "manage" | "impact") => {
     setPageState(p);
-    window.history.replaceState(null, "", p === "impact" ? "#impact" : location.pathname + location.search);
+    window.history.replaceState(null, "", p === "map" ? location.pathname + location.search : `#${p}`);
   }, []);
   useEffect(() => {
-    const onHash = () => setPageState(location.hash === "#impact" ? "impact" : "map");
+    const onHash = () => setPageState(hashPage());
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -56,7 +58,21 @@ export default function App() {
     setShowNotice(false);
   }, []);
 
-  const loadParcels = useCallback(() => api.parcels().then(setParcels).catch(() => setApiDown(true)), []);
+  const loadParcels = useCallback(async () => {
+    try {
+      const list = await api.parcels();
+      setParcels(list);
+      setResults((prev) => {
+        const next = { ...prev };
+        for (const p of list) {
+          if (p.last_result) next[p.id] = p.last_result;
+        }
+        return next;
+      });
+    } catch {
+      setApiDown(true);
+    }
+  }, []);
   useEffect(() => { loadParcels(); }, [loadParcels]);
   useEffect(() => {
     const load = () => api.status().then((s) => { setStatus(s); setApiDown(false); }).catch(() => setApiDown(true));
@@ -93,18 +109,23 @@ export default function App() {
   const [minePage, setMinePage] = useState(0);
   const minePages = Math.max(1, Math.ceil(mine.length / MINE_PAGE));
   useEffect(() => { if (minePage >= minePages) setMinePage(minePages - 1); }, [minePage, minePages]);
-  // Latest result per visible parcel, so map markers and sidebar dots are colored before a parcel is opened.
-  const visibleIds = useMemo(() => [...parcels.filter((p) => p.kind === "preset"), ...mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE)].map((p) => p.id).join(","), [parcels, mine, minePage]);
+  // Fallback fetch for older API servers that do not include last_result on /api/parcels.
+  const visibleMissing = useMemo(
+    () => [...parcels.filter((p) => p.kind === "preset"), ...mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE)]
+      .filter((p) => p.last_result === undefined && p.analysis_count === undefined)
+      .map((p) => p.id).join(","),
+    [parcels, mine, minePage],
+  );
   useEffect(() => {
-    if (!visibleIds) return;
+    if (!visibleMissing) return;
     let alive = true;
-    for (const id of visibleIds.split(",")) {
+    for (const id of visibleMissing.split(",")) {
       api.analysesPage(id, 5, 0)
         .then((pg) => { const d = pg.items.find((a) => a.job === "done"); if (alive && d) onResult(id, d.result); })
         .catch(() => { /* marker stays neutral */ });
     }
     return () => { alive = false; };
-  }, [visibleIds, onResult]);
+  }, [visibleMissing, onResult]);
   const nodes = status?.fiber ?? [];
   const nodesOnline = nodes.filter((n) => n.online).length;
   const netTone = !status ? "neutral" : nodesOnline === nodes.length && nodes.length ? "success" : nodesOnline ? "warning" : "danger";
@@ -128,9 +149,9 @@ export default function App() {
   const crumb = view.kind === "network" ? "Network" : view.kind === "analysis" ? `${pt} / Verification report` : view.kind === "period" ? `${pt} / Payout period` : pt;
 
   return (
-    <div className={`app ${page === "impact" ? "is-impact" : ""}`}>
+    <div className={`app ${page !== "map" ? "is-impact" : ""}`}>
       <header className="top">
-        <button className="brand" onClick={home} aria-label="Keepwood home">
+        <button className="brand" onClick={() => { setPage("map"); home(); }} aria-label="Keepwood home">
           <Logo />
           <span className="brand__name">Keepwood</span>
           <span className="brand__tag">Satellite-verified forest payouts on Fiber</span>
@@ -139,13 +160,16 @@ export default function App() {
           <button type="button" className={page === "map" ? "is-active" : ""} aria-current={page === "map" ? "page" : undefined} onClick={() => setPage("map")}>
             <Icon name="layers" size={14} /> Explorer
           </button>
+          <button type="button" className={page === "manage" ? "is-active" : ""} aria-current={page === "manage" ? "page" : undefined} onClick={() => setPage("manage")}>
+            <Icon name="sliders" size={14} /> Manage
+          </button>
           <button type="button" className={page === "impact" ? "is-active" : ""} aria-current={page === "impact" ? "page" : undefined} onClick={() => setPage("impact")}>
             <Icon name="activity" size={14} /> Impact
           </button>
         </nav>
         <div className="top__right">
           <Badge tone="accent" dot>CKB Testnet</Badge>
-          <button className="netpill" onClick={() => go({ kind: "network" })} title="Fiber nodes, payment channels and wallets">
+          <button className="netpill" onClick={() => { setPage("map"); go({ kind: "network" }); }} title="Fiber nodes, payment channels and wallets">
             <span className="netpill__item"><StatusDot tone={netTone} pulse={!status} /> Fiber <b>{nodesOnline}/{nodes.length || "–"}</b></span>
             <span className="netpill__sep opt" />
             <span className="netpill__item opt"><Icon name="cpu" size={14} /> Analyzer <b>{status ? (status.worker_ok ? "online" : "down") : "…"}</b></span>
@@ -241,6 +265,7 @@ export default function App() {
         )}
         {view.kind === "analysis" && (
           <AnalysisDetail key={view.id} id={view.id} onAnalysis={setOverlayAnalysis}
+            onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: view.parcelId })}
             layers={{ ...layers, set: (k, v) => setLayers((l) => ({ ...l, [k]: v })) }} />
         )}
         {view.kind === "period" && (
@@ -248,6 +273,17 @@ export default function App() {
             onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: view.parcelId })} />
         )}
       </section>
+      {page === "manage" && (
+        <main className="impact">
+          <ManageSites
+            parcels={parcels}
+            onRefresh={loadParcels}
+            onOpenParcel={(id) => { setPage("map"); go({ kind: "parcel", id }); }}
+            onOpenAnalysis={(parcelId, id) => { setPage("map"); go({ kind: "analysis", id, parcelId }); }}
+            onStartDraw={() => { setPage("map"); setDrawing(true); setDraft([]); setDrawErr(""); }}
+          />
+        </main>
+      )}
       {page === "impact" && (
         <main className="impact">
           <StatsPage

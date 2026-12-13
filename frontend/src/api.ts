@@ -11,6 +11,12 @@ export interface Parcel {
   note: string;
   created_at: string;
   geometry: Geometry;
+  analysis_count?: number;
+  period_count?: number;
+  last_result?: string;
+  last_checked_at?: string;
+  last_period_start?: string;
+  last_period_end?: string;
 }
 
 export type Result = "verified_intact" | "verified_intact_radar" | "needs_review" | "cloud_gap" | "";
@@ -181,10 +187,28 @@ function asPage<T extends { period_start: string; created_at: string }>(r: Page<
   return { items: all.slice(offset, offset + limit), total: all.length, limit, offset };
 }
 
+const ADMIN_KEY = "keepwood.admin_token";
+
+export function getAdminToken(): string {
+  try { return sessionStorage.getItem(ADMIN_KEY) ?? ""; } catch { return ""; }
+}
+
+export function setAdminToken(token: string) {
+  try {
+    const t = token.trim();
+    if (t) sessionStorage.setItem(ADMIN_KEY, t);
+    else sessionStorage.removeItem(ADMIN_KEY);
+  } catch { /* private mode */ }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body) headers["Content-Type"] = "application/json";
+  const token = getAdminToken();
+  if (token) headers["X-Admin-Token"] = token;
   const r = await fetch(API_URL + path, {
     ...init,
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
   });
   const text = await r.text();
   let body: unknown = null;
@@ -203,8 +227,14 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   status: () => req<Status>("/api/status"),
   parcels: () => req<Parcel[]>("/api/parcels"),
-  createParcel: (name: string, geometry: Geometry) =>
-    req<Parcel>("/api/parcels", { method: "POST", body: JSON.stringify({ name, geometry }) }),
+  createParcel: (name: string, geometry: Geometry, note?: string, source?: string) =>
+    req<Parcel>("/api/parcels", { method: "POST", body: JSON.stringify({ name, geometry, note, source }) }),
+  updateParcel: (id: string, patch: { name?: string; note?: string; geometry?: Geometry }) =>
+    req<Parcel>(`/api/parcels/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteParcel: (id: string) =>
+    req<{ deleted: string }>(`/api/parcels/${id}`, { method: "DELETE" }),
+  resetParcel: (id: string) =>
+    req<{ parcel_id: string; analyses_deleted: number; periods_deleted: number }>(`/api/parcels/${id}/reset`, { method: "POST" }),
   analyses: (parcelId: string) => req<Analysis[]>(`/api/parcels/${parcelId}/analyses`),
   analysis: (id: string) => req<Analysis>(`/api/analyses/${id}`),
   runAnalysis: (parcelId: string, start: string, end: string, anchor: boolean) =>

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +52,9 @@ func (a *API) Router() http.Handler {
 		r.Get("/parcels", a.listParcels)
 		r.With(a.rate).Post("/parcels", a.createParcel)
 		r.Get("/parcels/{id}", a.getParcel)
+		r.With(a.rate).Patch("/parcels/{id}", a.updateParcel)
+		r.With(a.rate).Delete("/parcels/{id}", a.deleteParcel)
+		r.Post("/parcels/{id}/reset", a.resetParcel)
 		r.Get("/parcels/{id}/analyses", a.listAnalyses)
 		r.With(a.rate).Post("/parcels/{id}/analyses", a.createAnalysis)
 		r.Get("/parcels/{id}/periods", a.listPeriods)
@@ -102,7 +107,7 @@ func (a *API) cors(next http.Handler) http.Handler {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Vary", "Origin")
 				}
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Admin-Token")
 				break
 			}
@@ -130,9 +135,14 @@ func clientIP(addr string) string {
 	return addr
 }
 
+func (a *API) isAdmin(r *http.Request) bool {
+	t := r.Header.Get("X-Admin-Token")
+	return a.cfg.AdminToken != "" && subtle.ConstantTimeCompare([]byte(t), []byte(a.cfg.AdminToken)) == 1
+}
+
 func (a *API) rate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if t := r.Header.Get("X-Admin-Token"); a.cfg.AdminToken != "" && subtle.ConstantTimeCompare([]byte(t), []byte(a.cfg.AdminToken)) == 1 {
+		if a.isAdmin(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -261,10 +271,27 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 
 type parcelOut struct {
 	*store.Parcel
-	Geometry json.RawMessage `json:"geometry"`
+	Geometry        json.RawMessage `json:"geometry"`
+	AnalysisCount   int             `json:"analysis_count"`
+	PeriodCount     int             `json:"period_count"`
+	LastResult      string          `json:"last_result,omitempty"`
+	LastCheckedAt   string          `json:"last_checked_at,omitempty"`
+	LastPeriodStart string          `json:"last_period_start,omitempty"`
+	LastPeriodEnd   string          `json:"last_period_end,omitempty"`
 }
 
-func withGeom(p *store.Parcel) parcelOut { return parcelOut{p, json.RawMessage(p.GeoJSON)} }
+func withGeom(p *store.Parcel, sm *store.ParcelSummary) parcelOut {
+	o := parcelOut{Parcel: p, Geometry: json.RawMessage(p.GeoJSON)}
+	if sm != nil {
+		o.AnalysisCount = sm.AnalysisCount
+		o.PeriodCount = sm.PeriodCount
+		o.LastResult = sm.LastResult
+		o.LastCheckedAt = sm.LastCheckedAt
+		o.LastPeriodStart = sm.LastPeriodStart
+		o.LastPeriodEnd = sm.LastPeriodEnd
+	}
+	return o
+}
 
 func (a *API) listParcels(w http.ResponseWriter, r *http.Request) {
 	ps, err := a.st.ListParcels(r.Context())
@@ -272,9 +299,14 @@ func (a *API) listParcels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	sums, _ := a.st.ParcelSummaries(r.Context())
 	out := make([]parcelOut, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, withGeom(p))
+		var sm *store.ParcelSummary
+		if s, ok := sums[p.ID]; ok {
+			sm = &s
+		}
+		out = append(out, withGeom(p, sm))
 	}
 	writeJSON(w, 200, out)
 }
@@ -285,21 +317,33 @@ func (a *API) getParcel(w http.ResponseWriter, r *http.Request) {
 		a.notFoundOr500(w, err)
 		return
 	}
-	writeJSON(w, 200, withGeom(p))
+	sums, _ := a.st.ParcelSummaries(r.Context())
+	var sm *store.ParcelSummary
+	if s, ok := sums[p.ID]; ok {
+		sm = &s
+	}
+	writeJSON(w, 200, withGeom(p, sm))
 }
 
 func (a *API) createParcel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name     string          `json:"name"`
+		Note     string          `json:"note"`
+		Source   string          `json:"source"`
 		Geometry json.RawMessage `json:"geometry"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&in); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || len(in.Name) > 80 {
-		writeErr(w, 400, "name is required (max 80 chars)")
+	in.Note = strings.TrimSpace(in.Note)
+	if in.Name == "" || len(in.Name) > 120 {
+		writeErr(w, 400, "name is required (max 120 chars)")
+		return
+	}
+	if len(in.Note) > 600 {
+		writeErr(w, 400, "note is too long (max 600 chars)")
 		return
 	}
 	g, ha, err := geo.Normalize(in.Geometry)
@@ -315,12 +359,140 @@ func (a *API) createParcel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 429, "demo parcel limit reached")
 		return
 	}
-	p := &store.Parcel{ID: store.NewID("pc"), Name: in.Name, Kind: "user", GeoJSON: string(g), AreaHa: ha, Source: "drawn in UI"}
+	src := strings.TrimSpace(in.Source)
+	if src == "" {
+		src = "drawn in UI"
+	}
+	p := &store.Parcel{ID: store.NewID("pc"), Name: in.Name, Kind: "user", GeoJSON: string(g), AreaHa: ha, Source: src, Note: in.Note}
 	if err := a.st.UpsertParcel(r.Context(), p); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 201, withGeom(p))
+	invalidateStatsCache()
+	writeJSON(w, 201, withGeom(p, nil))
+}
+
+func (a *API) updateParcel(w http.ResponseWriter, r *http.Request) {
+	p, err := a.st.GetParcel(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		a.notFoundOr500(w, err)
+		return
+	}
+	if p.Kind == "preset" && !a.isAdmin(r) {
+		writeErr(w, 403, "editing reference sites requires the admin token")
+		return
+	}
+	var in struct {
+		Name     *string         `json:"name"`
+		Note     *string         `json:"note"`
+		Geometry json.RawMessage `json:"geometry"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&in); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	name := p.Name
+	if in.Name != nil {
+		name = strings.TrimSpace(*in.Name)
+		if name == "" || len(name) > 120 {
+			writeErr(w, 400, "name is required (max 120 chars)")
+			return
+		}
+	}
+	note := p.Note
+	if in.Note != nil {
+		note = strings.TrimSpace(*in.Note)
+		if len(note) > 600 {
+			writeErr(w, 400, "note is too long (max 600 chars)")
+			return
+		}
+	}
+	var geoStr string
+	var ha float64
+	if len(in.Geometry) > 0 && string(in.Geometry) != "null" {
+		g, area, err := geo.Normalize(in.Geometry)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if area < 1 || area > maxParcelHa {
+			writeErr(w, 400, "parcel area must be between 1 ha and 12000 ha")
+			return
+		}
+		geoStr, ha = string(g), area
+	}
+	updated, err := a.st.UpdateParcel(r.Context(), p.ID, name, note, geoStr, ha)
+	if err != nil {
+		a.notFoundOr500(w, err)
+		return
+	}
+	invalidateStatsCache()
+	sums, _ := a.st.ParcelSummaries(r.Context())
+	var sm *store.ParcelSummary
+	if s, ok := sums[updated.ID]; ok {
+		sm = &s
+	}
+	writeJSON(w, 200, withGeom(updated, sm))
+}
+
+func (a *API) cleanLossHistory(parcelID string) {
+	if a.cfg.LossDir == "" || parcelID == "" || strings.ContainsAny(parcelID, `/\`) || strings.Contains(parcelID, "..") {
+		return
+	}
+	matches, err := filepath.Glob(filepath.Join(a.cfg.LossDir, parcelID+"-*"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		_ = os.RemoveAll(m)
+	}
+}
+
+func (a *API) deleteParcel(w http.ResponseWriter, r *http.Request) {
+	p, err := a.st.GetParcel(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		a.notFoundOr500(w, err)
+		return
+	}
+	if p.Kind == "preset" && !a.isAdmin(r) {
+		writeErr(w, 403, "deleting reference sites requires the admin token")
+		return
+	}
+	if err := a.st.DeleteParcel(r.Context(), p.ID); err != nil {
+		if errors.Is(err, store.ErrActiveEscrow) || errors.Is(err, store.ErrActivePeriod) {
+			writeErr(w, 409, err.Error())
+			return
+		}
+		a.notFoundOr500(w, err)
+		return
+	}
+	a.cleanLossHistory(p.ID)
+	invalidateStatsCache()
+	writeJSON(w, 200, map[string]string{"deleted": p.ID})
+}
+
+func (a *API) resetParcel(w http.ResponseWriter, r *http.Request) {
+	if !a.isAdmin(r) {
+		writeErr(w, 403, "resetting parcel history requires the admin token")
+		return
+	}
+	p, err := a.st.GetParcel(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		a.notFoundOr500(w, err)
+		return
+	}
+	anDel, pdDel, err := a.st.ResetParcelHistory(r.Context(), p.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrActivePeriod) {
+			writeErr(w, 409, err.Error())
+			return
+		}
+		a.notFoundOr500(w, err)
+		return
+	}
+	a.cleanLossHistory(p.ID)
+	invalidateStatsCache()
+	writeJSON(w, 200, map[string]any{"parcel_id": p.ID, "analyses_deleted": anDel, "periods_deleted": pdDel})
 }
 
 // ---------- analyses

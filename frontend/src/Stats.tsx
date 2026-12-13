@@ -1,6 +1,6 @@
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { MatrixCell, MatrixRow, RESULT_LABEL, Stats, api, humanize, parcelLabel, stateLabel } from "./api";
-import { Alert, Badge, Card, Empty, Hash, Icon, IconButton, IconName, LoadingBlock, Segmented, Tone } from "./ui";
+import { Alert, Badge, Card, Empty, Hash, Icon, IconButton, IconName, LoadingBlock, Segmented, Timestamp, Tone, fmtDate } from "./ui";
 
 // ---------------------------------------------------------------- tokens (validated: see docs/STATS.md)
 
@@ -429,7 +429,6 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
 
   const closed = s ? s.periods.paid + s.periods.refunded_loss + s.periods.refunded_cloud : 0;
   const rate = s && closed ? Math.round((s.periods.paid / closed) * 100) : null;
-  const updated = useMemo(() => (s ? new Date(s.generated_at).toISOString().slice(11, 16) + " UTC" : ""), [s]);
 
   return (
     <div className="st-page">
@@ -441,7 +440,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
             <p>Every number below is read live from Keepwood's ledger: payout periods locked in Fiber hold invoices, satellite evidence anchored on CKB, and what was paid or refunded.</p>
           </div>
           <div className="st-head__meta">
-            {s && <span className="st-dim">Updated {updated}</span>}
+            {s && <span className="st-dim">Updated <Timestamp value={s.generated_at} year={false} tz /></span>}
             <IconButton icon="refresh" label="Refresh" size="sm" variant="outline" onClick={load} disabled={loading} />
           </div>
         </header>
@@ -513,12 +512,13 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               {(s.anchors ?? []).length === 0 ? <Empty icon="hash" title="Nothing anchored yet" /> : (
                 <div className="st-tablewrap">
                   <table className="st-table st-table--rows">
-                    <thead><tr><th>Parcel</th><th>Period</th><th>Result</th><th>Report hash (SHA-256)</th><th>CKB tx</th></tr></thead>
+                    <thead><tr><th>Parcel</th><th>Monitored period</th><th>Anchored at</th><th>Result</th><th>Report hash (SHA-256)</th><th>CKB tx</th></tr></thead>
                     <tbody>
                       {(s.anchors ?? []).map((a) => (
                         <tr key={a.analysis_id}>
                           <td><button type="button" className="st-link" onClick={() => onOpenParcel(a.parcel_id)}>{parcelLabel(a.parcel_name).title}</button></td>
-                          <td className="num">{a.period_start} → {a.period_end}</td>
+                          <td className="num">{fmtDate(a.period_start)} → {fmtDate(a.period_end)}</td>
+                          <td className="num"><Timestamp value={a.at} year={false} /></td>
                           <td><ResultPill result={a.result} /></td>
                           <td><Hash value={a.bundle_sha256} n={6} /></td>
                           <td><Hash value={a.anchor_tx} n={6} href={a.explorer_tx} /></td>

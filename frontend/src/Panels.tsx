@@ -4,8 +4,8 @@ import {
   parcelLabel, stacItemUrl,
 } from "./api";
 import {
-  Alert, Badge, Button, Card, DatePicker, Empty, Field, FileButton, Hash, Icon, IconName, KV, LinkButton, LoadingBlock, NumberInput,
-  Pagination, Segments, Select, Stat, Switch, Tabs, Tone, fmtDate, useToast,
+  Alert, Badge, Button, Card, DatePicker, Empty, Field, FileButton, Hash, Icon, IconButton, IconName, KV, LinkButton, LoadingBlock, NumberInput,
+  Pagination, Segments, Select, Stat, Switch, Tabs, Timestamp, Tone, fmtDate, localTzLabel, monthRange, periodDays, rollingRange, useToast,
 } from "./ui";
 import { VerifyResult, verifyAnchor } from "./verify";
 
@@ -110,14 +110,17 @@ export function ParcelPanel(props: {
 
   const isPreset = parcel.kind === "preset";
   const label = parcelLabel(parcel.name);
-  const [start, setStart] = useState("2026-11-01");
-  const [end, setEnd] = useState("2026-11-30");
+  const initRange = monthRange(1);
+  const [start, setStart] = useState(initRange.start);
+  const [end, setEnd] = useState(initRange.end);
+  const [anchorCheck, setAnchorCheck] = useState(false);
   const [amount, setAmount] = useState(0.5);
   const payable = (props.assets ?? []).filter((a) => a.route_ready);
   const [asset, setAsset] = useState("");
   const cur = payable.find((a) => a.symbol === asset) ?? payable.find((a) => a.symbol !== "CKB") ?? payable[0];
   const maxAmt = cur?.max_per_period ?? 50;
   const [busy, setBusy] = useState<"" | "period" | "analysis">("");
+  const [recheckId, setRecheckId] = useState("");
   useEffect(() => { if (amount > maxAmt) setAmount(maxAmt); }, [maxAmt, amount]);
 
   useEffect(() => { setPPage(0); setAPage(0); setRecent(null); setPeriods(null); setAnalyses(null); setTab("overview"); setEditing(false); }, [parcel.id]);
@@ -161,7 +164,7 @@ export function ParcelPanel(props: {
     return () => clearInterval(t);
   }, [working]);
 
-  const days = start && end ? (new Date(end).getTime() - new Date(start).getTime()) / 86400000 : 0;
+  const days = periodDays(start, end);
   const rangeErr = end <= start ? "End date must be after start date." : days > 120 ? "Period is limited to 120 days." : "";
   async function run(kind: "period" | "analysis") {
     if (rangeErr) return;
@@ -173,16 +176,28 @@ export function ParcelPanel(props: {
         toast({ tone: "success", title: "Payout period started", text: `${amount} ${cur?.symbol ?? "CKB"} locked in a Fiber hold invoice.` });
         props.onOpenPeriod(p.id);
       } else {
-        await api.runAnalysis(parcel.id, start, end, false);
+        const an = await api.runAnalysis(parcel.id, start, end, anchorCheck);
         toast({ tone: "info", title: "Satellite check queued", text: "Fetching satellite imagery. This takes 1–3 minutes." });
-        setTab("analyses");
-        setAPage(0);
+        props.onOpenAnalysis(an.id);
       }
       setTick((x) => x + 1);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
       setBusy("");
+    }
+  }
+
+  async function rerunCheck(a: Analysis) {
+    setRecheckId(a.id);
+    try {
+      const fresh = await api.runAnalysis(parcel.id, a.period_start, a.period_end, false);
+      toast({ tone: "info", title: "Re-analysis queued", text: `${range(a.period_start, a.period_end)}` });
+      props.onOpenAnalysis(fresh.id);
+    } catch (e) {
+      toast({ tone: "danger", title: "Re-analysis failed", text: (e as Error).message });
+    } finally {
+      setRecheckId("");
     }
   }
 
@@ -214,21 +229,36 @@ export function ParcelPanel(props: {
         <>
           <Timeline periods={recent ?? []} onOpen={props.onOpenPeriod} />
 
-          <Card title="New payout period" icon="zap"
+          <Card title="Run payout or forest check" icon="zap"
+            subtitle={days > 0 ? `Monitored window · ${days} days` : "Pick a monitored window"}
             actions={<Button variant="ghost" size="sm" icon={editing ? "check" : "pen"} onClick={() => setEditing(!editing)}>{editing ? "Done" : "Edit"}</Button>}>
             {editing ? (
-              <div className="grid-form">
-                <Field label="From"><DatePicker value={start} onChange={setStart} /></Field>
-                <Field label="To" error={rangeErr || undefined}><DatePicker value={end} onChange={setEnd} min={start} /></Field>
-                <Field label="Amount" hint={`Max ${maxAmt} ${cur?.symbol ?? "CKB"} on testnet`}>
-                  <NumberInput value={amount} onChange={setAmount} min={0.01} max={maxAmt} step={0.1} suffix={cur?.symbol ?? "CKB"} />
-                </Field>
-                <Field label="Asset">
-                  <Select value={cur?.symbol ?? "CKB"} options={options} onChange={setAsset} />
-                </Field>
+              <div className="stack-sm">
+                <div className="preset-chips">
+                  {[
+                    { label: "Last month", r: monthRange(1) },
+                    { label: "2 months ago", r: monthRange(2) },
+                    { label: "Last 30 days", r: rollingRange(30) },
+                  ].map((q) => (
+                    <button key={q.label} type="button" className={`kw-chip ${start === q.r.start && end === q.r.end ? "is-on" : ""}`}
+                      onClick={() => { setStart(q.r.start); setEnd(q.r.end); }}>{q.label}</button>
+                  ))}
+                </div>
+                <div className="grid-form">
+                  <Field label="Period start"><DatePicker value={start} onChange={setStart} /></Field>
+                  <Field label="Period end" error={rangeErr || undefined}><DatePicker value={end} onChange={setEnd} min={start} /></Field>
+                  <Field label="Amount" hint={`Max ${maxAmt} ${cur?.symbol ?? "CKB"} on testnet`}>
+                    <NumberInput value={amount} onChange={setAmount} min={0.01} max={maxAmt} step={0.1} suffix={cur?.symbol ?? "CKB"} />
+                  </Field>
+                  <Field label="Asset">
+                    <Select value={cur?.symbol ?? "CKB"} options={options} onChange={setAsset} />
+                  </Field>
+                </div>
+                <Switch checked={anchorCheck} onChange={setAnchorCheck} label="Anchor proof on CKB automatically"
+                  description="Applies to “Check forest only” (payout periods always anchor on CKB)" />
               </div>
             ) : (
-              <button type="button" className="summary" onClick={() => setEditing(true)} title="Change dates, amount or asset">
+              <button type="button" className="summary" onClick={() => setEditing(true)} title="Change monitored dates, amount or asset">
                 <span><Icon name="calendar" size={14} />{range(start, end)}</span>
                 <span className="mono">{amount} {cur?.symbol ?? "CKB"}</span>
               </button>
@@ -267,7 +297,10 @@ export function ParcelPanel(props: {
                 <button className="rowitem" onClick={() => props.onOpenPeriod(p.id)}>
                   <span className="rowitem__main">
                     <span className="rowitem__title">{range(p.period_start, p.period_end)}</span>
-                    <span className="rowitem__meta">{fmtAmt(p)} · {p.analysis?.result ? RESULT_LABEL[p.analysis.result] ?? humanize(p.analysis.result) : "awaiting result"}{p.steward_mode === "own_node" ? " · steward node" : ""}</span>
+                    <span className="rowitem__meta">
+                      {fmtAmt(p)} · {p.analysis?.result ? RESULT_LABEL[p.analysis.result] ?? humanize(p.analysis.result) : "awaiting result"}
+                      {p.steward_mode === "own_node" ? " · steward node" : ""} · <Timestamp value={p.created_at} year={false} />
+                    </span>
                   </span>
                   <StateBadge state={p.state} />
                 </button>
@@ -281,14 +314,18 @@ export function ParcelPanel(props: {
         <>
         <ul className={`rows ${paging ? "is-paging" : ""}`}>
           {aList.map((a) => (
-            <li key={a.id}>
+            <li key={a.id} className="rowwrap">
               <button className="rowitem" onClick={() => props.onOpenAnalysis(a.id)}>
                 <span className="rowitem__main">
                   <span className="rowitem__title">{range(a.period_start, a.period_end)}</span>
-                  <span className="rowitem__meta">{a.anchor_tx ? "Anchored on CKB" : "Not anchored"} · <span className="mono">{a.id}</span></span>
+                  <span className="rowitem__meta">
+                    Checked <Timestamp value={a.updated_at} year={false} /> · {a.anchor_tx ? "Anchored on CKB" : "Not anchored"}
+                  </span>
                 </span>
                 <ResultBadge result={a.result} job={a.job} />
               </button>
+              <IconButton icon="refresh" size="sm" variant="ghost" label={`Re-analyze ${range(a.period_start, a.period_end)}`}
+                disabled={recheckId === a.id} onClick={() => rerunCheck(a)} />
             </li>
           ))}
         </ul>
@@ -335,7 +372,7 @@ function EscrowCard({ e }: { e: Escrow }) {
       </div>
       <div className="grid-2">
         <Stat label="Locked now" value={e.balance_ckb.toFixed(2)} unit="CKB" sub={`of ${e.total_ckb.toFixed(2)} CKB`} />
-        <Stat label="Per verified month" value={e.tranche_ckb} unit="CKB" sub={`refund after ${due.toISOString().slice(0, 10)}`} />
+        <Stat label="Per verified month" value={e.tranche_ckb} unit="CKB" sub={<>refund after {fmtDate(e.deadline.slice(0, 10))}</>} />
       </div>
       <div className="row gap wrap">
         {e.has_refund_tx && <LinkButton variant="outline" size="sm" icon="download" href={api.refundTxUrl(e.id)} download>Download refund tx (JSON)</LinkButton>}
@@ -346,7 +383,7 @@ function EscrowCard({ e }: { e: Escrow }) {
           <KV items={[
             ["Multisig address", <Hash value={e.multisig_address} n={8} />],
             e.cell_tx ? ["On-chain escrow", <Tx hash={e.cell_tx} />] : null,
-            ["Refund unlocks at", <>Block <span className="mono">{e.deadline_block.toLocaleString("en-US")}</span> <span className="muted">≈ {due.toISOString().slice(0, 16).replace("T", " ")} UTC</span></>],
+            ["Refund unlocks at", <>Block <span className="mono">{e.deadline_block.toLocaleString("en-US")}</span> <span className="muted">≈ <Timestamp value={e.deadline} tz /></span></>],
             ["Rule", "Pre-signed refund to the funder, valid on chain after the unlock block. Flagged or cloudy months release nothing."],
           ]} />
         </div>
@@ -439,7 +476,7 @@ function EventLog({ events, dateOnly }: { events: { id: number; ts: string; kind
     <ul className="log">
       {events.map((e) => (
         <li key={e.id}>
-          <time dateTime={e.ts}>{dateOnly ? e.ts.slice(5, 10) : e.ts.slice(11, 19)}</time>
+          <Timestamp value={e.ts} seconds={!dateOnly} year={false} />
           <span><b>{eventLabel(e.kind)}</b>{e.detail.replace(/\bpayment_hash\b/g, "payment hash").replace(/^payment hash/, "Payment hash")}</span>
         </li>
       ))}
@@ -458,9 +495,11 @@ const STEPS: { state: PeriodState; label: string; sub: string; icon: IconName }[
 const ORDER: PeriodState[] = ["created", "awaiting_invoice", "invoice_created", "funds_held", "analyzing", "analyzed", "anchored", "released", "withheld", "settled", "refunded"];
 
 export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; onOpenAnalysis: (id: string) => void; onAnalysis: (a: Analysis | null) => void }) {
+  const toast = useToast();
   const [p, setP] = useState<Period | null>(null);
   const [err, setErr] = useState("");
   const [tick, setTick] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -481,11 +520,30 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
   const a = p.analysis;
   const final = p.state === "settled" || p.state === "refunded";
   const own = p.steward_mode === "own_node";
+  const days = periodDays(p.period_start, p.period_end);
+
+  async function recheckPeriod() {
+    if (!p) return;
+    setRechecking(true);
+    try {
+      const fresh = await api.runAnalysis(p.parcel_id, p.period_start, p.period_end, false);
+      toast({ tone: "info", title: "Re-analysis queued", text: `${range(p.period_start, p.period_end)}` });
+      onOpenAnalysis(fresh.id);
+    } catch (e) {
+      toast({ tone: "danger", title: "Re-analysis failed", text: (e as Error).message });
+    } finally {
+      setRechecking(false);
+    }
+  }
 
   return (
     <div className="panel-body">
-      <Head eyebrow={`Payout period · ${fmtAmt(p)}`} title={range(p.period_start, p.period_end)}
-        badge={<><StateBadge state={p.state} />{own && <Badge tone="neutral" icon="network">Steward-run node</Badge>}</>} />
+      <Head eyebrow={`Monitored period · ${days} days · ${fmtAmt(p)}`} title={range(p.period_start, p.period_end)}
+        badge={<><StateBadge state={p.state} />{own && <Badge tone="neutral" icon="network">Steward-run node</Badge>}</>}>
+        <p className="time-meta">
+          Created <Timestamp value={p.created_at} tz /> · Updated <Timestamp value={p.updated_at} year={false} />
+        </p>
+      </Head>
 
       <Card title="Settlement flow" icon="activity">
         <ol className="steps">
@@ -522,8 +580,15 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
             ["Report hash (SHA-256)", <Hash value={a.bundle_sha256} n={8} />],
             a.anchor_tx ? ["CKB anchor tx", <Tx hash={a.anchor_tx} />] : null,
           ]} />
-          <div className="row gap small" style={{ color: "var(--accent)" }}>Open report &amp; verify <Icon name="arrowRight" size={14} /></div>
+          <div className="row between wrap gap">
+            <span className="row gap small" style={{ color: "var(--accent)" }}>Open report &amp; verify <Icon name="arrowRight" size={14} /></span>
+            <Button variant="outline" size="sm" icon="refresh" loading={rechecking}
+              onClick={(e) => { e.stopPropagation(); recheckPeriod(); }}>Re-analyze</Button>
+          </div>
         </Card>
+      )}
+      {(!a || a.job !== "done") && !isBusyPeriod(p.state) && (
+        <Button variant="outline" icon="refresh" loading={rechecking} onClick={recheckPeriod}>Re-check forest for this period</Button>
       )}
 
       {own && (
@@ -547,7 +612,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
         ]} />
       </Card>
 
-      <Card title="Event log" icon="book" subtitle={`${p.events?.length ?? 0} events`}>
+      <Card title="Event log" icon="book" subtitle={`${p.events?.length ?? 0} events · ${localTzLabel()}`}>
         <EventLog events={p.events ?? []} />
       </Card>
     </div>
@@ -556,9 +621,10 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
 
 // ---------------------------------------------------------------- analysis detail + verify
 
-export function AnalysisDetail({ id, onAnalysis, layers }: {
+export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
   id: string;
   onAnalysis: (a: Analysis | null) => void;
+  onOpenAnalysis: (id: string) => void;
   layers: Layers;
 }) {
   const toast = useToast();
@@ -566,10 +632,22 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
   const [err, setErr] = useState("");
   const [tick, setTick] = useState(0);
   const [anchoring, setAnchoring] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [reStart, setReStart] = useState("");
+  const [reEnd, setReEnd] = useState("");
+  const [reAnchor, setReAnchor] = useState(false);
 
   useEffect(() => {
     let alive = true;
-    api.analysis(id).then((x) => { if (alive) { setA(x); onAnalysis(x.job === "done" ? x : null); } }).catch((e) => alive && setErr(e.message));
+    api.analysis(id).then((x) => {
+      if (alive) {
+        setA(x);
+        setReStart((prev) => prev || x.period_start);
+        setReEnd((prev) => prev || x.period_end);
+        onAnalysis(x.job === "done" ? x : null);
+      }
+    }).catch((e) => alive && setErr(e.message));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, tick]);
@@ -587,14 +665,57 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
   const s1 = b?.sources.sentinel1;
   const ls = b?.sources.landsat_history;
   const bad = a.result === "needs_review";
+  const days = periodDays(a.period_start, a.period_end);
+  const reDays = periodDays(reStart, reEnd);
+  const reErr = reEnd <= reStart ? "End date must be after start date." : reDays > 120 ? "Period is limited to 120 days." : "";
+
+  async function runFresh(s: string, e: string, anchor: boolean) {
+    if (!a) return;
+    setRerunning(true);
+    try {
+      const fresh = await api.runAnalysis(a.parcel_id, s, e, anchor);
+      toast({ tone: "info", title: "Re-analysis queued", text: `${range(s, e)} · fetching fresh satellite imagery.` });
+      onOpenAnalysis(fresh.id);
+    } catch (ex) {
+      toast({ tone: "danger", title: "Re-analysis failed", text: (ex as Error).message });
+    } finally {
+      setRerunning(false);
+    }
+  }
 
   return (
     <div className="panel-body">
-      <Head eyebrow={`Verification report · ${b?.algo_version ?? "…"}`} title={range(a.period_start, a.period_end)} badge={<ResultBadge result={a.result} job={a.job} />}>
+      <Head eyebrow={`Monitored period · ${days} days · ${b?.algo_version ?? "…"}`} title={range(a.period_start, a.period_end)} badge={<ResultBadge result={a.result} job={a.job} />}>
+        <p className="time-meta">
+          {a.job === "done" ? "Checked" : "Queued"} <Timestamp value={a.updated_at} tz />
+        </p>
         {a.reason && <p>{a.reason}</p>}
       </Head>
       {a.error && <Alert tone="danger" title={a.job === "done" ? "Anchor failed" : "Check failed"}>{a.error}</Alert>}
       {isBusyAnalysis(a) && <Alert tone="info" title="Checking satellite imagery">Fetching Sentinel-2 optical and Sentinel-1 radar imagery from Planetary Computer. This page updates automatically.</Alert>}
+      {!isBusyAnalysis(a) && (
+        <Card title="Re-analyze" icon="refresh" subtitle="Run a fresh satellite check without locking funds">
+          <div className="row gap wrap">
+            <Button variant="primary" size="sm" icon="refresh" loading={rerunning} onClick={() => runFresh(a.period_start, a.period_end, false)}>
+              Re-analyze this period
+            </Button>
+            <Button variant="outline" size="sm" icon="calendar" onClick={() => setCustomOpen((o) => !o)}>
+              {customOpen ? "Hide dates" : "Custom dates"}
+            </Button>
+          </div>
+          {customOpen && (
+            <div className="stack-sm">
+              <div className="grid-form">
+                <Field label="Period start"><DatePicker value={reStart} onChange={setReStart} /></Field>
+                <Field label="Period end" error={reErr || undefined}><DatePicker value={reEnd} onChange={setReEnd} min={reStart} /></Field>
+              </div>
+              <Switch checked={reAnchor} onChange={setReAnchor} label="Anchor proof on CKB after check" />
+              <Button variant="secondary" size="sm" icon="satellite" loading={rerunning} disabled={!!reErr}
+                onClick={() => runFresh(reStart, reEnd, reAnchor)}>Run check ({reDays} days)</Button>
+            </div>
+          )}
+        </Card>
+      )}
 
       {s2 && (
         <>

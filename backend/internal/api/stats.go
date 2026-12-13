@@ -130,6 +130,12 @@ var statsCache struct {
 	val *stats
 }
 
+func invalidateStatsCache() {
+	statsCache.Lock()
+	statsCache.val = nil
+	statsCache.Unlock()
+}
+
 func (a *API) stats(w http.ResponseWriter, r *http.Request) {
 	statsCache.Lock()
 	defer statsCache.Unlock()

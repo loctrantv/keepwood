@@ -15,7 +15,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrActiveEscrow = errors.New("parcel has an active escrow")
+	ErrActivePeriod = errors.New("parcel has an active payout period in progress")
+)
 
 type Store struct{ db *sql.DB }
 
@@ -156,6 +160,168 @@ func (s *Store) ListParcels(ctx context.Context) ([]*Parcel, error) {
 func (s *Store) CountUserParcels(ctx context.Context) (int, error) {
 	var n int
 	return n, s.db.QueryRowContext(ctx, `SELECT count(*) FROM parcels WHERE kind='user'`).Scan(&n)
+}
+
+// UpdateParcel updates name, note, and optionally geometry/area of an existing parcel.
+func (s *Store) UpdateParcel(ctx context.Context, id, name, note, geoJSON string, areaHa float64) (*Parcel, error) {
+	p, err := s.GetParcel(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
+		p.Name = name
+	}
+	p.Note = note
+	if geoJSON != "" {
+		p.GeoJSON = geoJSON
+		p.AreaHa = areaHa
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE parcels SET name=?, note=?, geojson=?, area_ha=? WHERE id=?`,
+		p.Name, p.Note, p.GeoJSON, p.AreaHa, id)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// DeleteParcel deletes a parcel and its analyses/periods/events, refusing if an active escrow or held payout exists.
+func (s *Store) DeleteParcel(ctx context.Context, id string) error {
+	if _, err := s.GetParcel(ctx, id); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM escrows WHERE parcel_id=? AND state IN ('funding','active')`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrActiveEscrow
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM periods WHERE parcel_id=? AND state NOT IN ('settled','refunded','failed')`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrActivePeriod
+	}
+	for _, q := range []string{
+		`DELETE FROM events WHERE period_id IN (SELECT id FROM periods WHERE parcel_id=?)`,
+		`DELETE FROM events WHERE period_id IN (SELECT id FROM escrows WHERE parcel_id=?)`,
+		`DELETE FROM periods WHERE parcel_id=?`,
+		`DELETE FROM analyses WHERE parcel_id=?`,
+		`DELETE FROM escrows WHERE parcel_id=?`,
+		`DELETE FROM parcels WHERE id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ResetParcelHistory deletes all analyses, periods, and period events for a parcel while keeping the parcel and escrows.
+func (s *Store) ResetParcelHistory(ctx context.Context, id string) (analysesDel, periodsDel int64, err error) {
+	if _, err := s.GetParcel(ctx, id); err != nil {
+		return 0, 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM periods WHERE parcel_id=? AND state NOT IN ('settled','refunded','failed')`, id).Scan(&n); err != nil {
+		return 0, 0, err
+	}
+	if n > 0 {
+		return 0, 0, ErrActivePeriod
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM events WHERE period_id IN (SELECT id FROM periods WHERE parcel_id=?)`, id); err != nil {
+		return 0, 0, err
+	}
+	pr, err := tx.ExecContext(ctx, `DELETE FROM periods WHERE parcel_id=?`, id)
+	if err != nil {
+		return 0, 0, err
+	}
+	periodsDel, _ = pr.RowsAffected()
+	ar, err := tx.ExecContext(ctx, `DELETE FROM analyses WHERE parcel_id=?`, id)
+	if err != nil {
+		return 0, 0, err
+	}
+	analysesDel, _ = ar.RowsAffected()
+	return analysesDel, periodsDel, tx.Commit()
+}
+
+// ParcelSummary carries lightweight counts and latest check info per parcel for list/management views.
+type ParcelSummary struct {
+	AnalysisCount   int    `json:"analysis_count"`
+	PeriodCount     int    `json:"period_count"`
+	LastResult      string `json:"last_result,omitempty"`
+	LastCheckedAt   string `json:"last_checked_at,omitempty"`
+	LastPeriodStart string `json:"last_period_start,omitempty"`
+	LastPeriodEnd   string `json:"last_period_end,omitempty"`
+}
+
+func (s *Store) ParcelSummaries(ctx context.Context) (map[string]ParcelSummary, error) {
+	out := map[string]ParcelSummary{}
+	rows, err := s.db.QueryContext(ctx, `SELECT parcel_id, count(*) FROM analyses GROUP BY parcel_id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ps := out[id]
+		ps.AnalysisCount = n
+		out[id] = ps
+	}
+	rows.Close()
+
+	rows, err = s.db.QueryContext(ctx, `SELECT parcel_id, count(*) FROM periods GROUP BY parcel_id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ps := out[id]
+		ps.PeriodCount = n
+		out[id] = ps
+	}
+	rows.Close()
+
+	rows, err = s.db.QueryContext(ctx, `SELECT parcel_id, result, updated_at, period_start, period_end
+		FROM analyses WHERE job='done' ORDER BY period_start DESC, created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var id, res, at, s0, e0 string
+		if err := rows.Scan(&id, &res, &at, &s0, &e0); err != nil {
+			return nil, err
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ps := out[id]
+		ps.LastResult, ps.LastCheckedAt, ps.LastPeriodStart, ps.LastPeriodEnd = res, at, s0, e0
+		out[id] = ps
+	}
+	return out, rows.Err()
 }
 
 // ---- analyses
