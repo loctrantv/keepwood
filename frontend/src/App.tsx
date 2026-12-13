@@ -5,10 +5,10 @@ import ManageSites from "./ManageSites";
 import Notice, { NOTICE_KEY } from "./Notice";
 import StatsPage from "./Stats";
 import MapTimeline from "./MapTimeline";
-import { Analysis, Geometry, Parcel, Status, api, parcelLabel } from "./api";
+import { Analysis, Geometry, JobProgress, Parcel, Status, api, parcelLabel } from "./api";
 import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail, resultTone } from "./Panels";
 import {
-  Badge, Button, Icon, IconButton, Logo, Pagination, StatusDot, useDismissToast, useToast,
+  Badge, Button, Icon, IconButton, Logo, Pagination, StatusDot, fmtDate, useDismissToast, useToast,
 } from "./ui";
 
 const MINE_PAGE = 8; // user parcels per sidebar page (the server caps user parcels at 300)
@@ -25,6 +25,9 @@ const fmtArea = (ha: number) => `${Math.round(ha).toLocaleString("en-US")} ha`;
 export default function App() {
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
+  const [jobs, setJobs] = useState<JobProgress[]>([]);
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const jobsWrapRef = useRef<HTMLDivElement>(null);
   const [apiDown, setApiDown] = useState(false);
   const [view, setView] = useState<View>({ kind: "intro" });
   const hashPage = (): "map" | "manage" | "impact" => (location.hash === "#impact" ? "impact" : location.hash === "#manage" ? "manage" : "map");
@@ -88,6 +91,25 @@ export default function App() {
     const t = setInterval(load, 20000);
     return () => clearInterval(t);
   }, []);
+  const activeJobs = useMemo(() => jobs.filter((j) => j.state === "running" || j.state === "queued"), [jobs]);
+  const hasActiveJobs = activeJobs.length > 0;
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.jobs().then((list) => { if (alive) setJobs(list); }).catch(() => { /* optional on older API */ });
+    load();
+    const t = setInterval(load, hasActiveJobs || jobsOpen ? 2500 : 12000);
+    return () => { alive = false; clearInterval(t); };
+  }, [hasActiveJobs, jobsOpen]);
+  useEffect(() => {
+    if (!jobsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (jobsWrapRef.current && !jobsWrapRef.current.contains(e.target as Node)) setJobsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setJobsOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [jobsOpen]);
   useEffect(() => {
     if (apiDown && !downToast.current) {
       downToast.current = toast({ tone: "danger", title: "API unreachable", text: "Retrying every 20 seconds. Data on screen may be stale.", sticky: true });
@@ -218,6 +240,14 @@ export default function App() {
     finally { setSaving(false); }
   }
 
+  const openJob = (j: JobProgress) => {
+    setJobsOpen(false);
+    setPage("map");
+    if (j.kind === "period" && j.period_id) go({ kind: "period", id: j.period_id, parcelId: j.parcel_id });
+    else if (j.analysis_id) go({ kind: "analysis", id: j.analysis_id, parcelId: j.parcel_id });
+    else go({ kind: "parcel", id: j.parcel_id });
+  };
+
   const pt = selected ? parcelLabel(selected.name).title : "Parcel";
   const crumb = view.kind === "network" ? "Network" : view.kind === "analysis" ? `${pt} / Verification report` : view.kind === "period" ? `${pt} / Payout period` : pt;
   const sheetTitle = view.kind === "intro" ? "Keepwood overview" : crumb;
@@ -246,6 +276,67 @@ export default function App() {
           </button>
         </nav>
         <div className="top__right">
+          {jobs.length > 0 && (
+            <div className="jobwrap" ref={jobsWrapRef}>
+              <button
+                type="button"
+                className={`jobpill ${hasActiveJobs ? "is-live" : ""}`}
+                aria-expanded={jobsOpen}
+                onClick={() => setJobsOpen((o) => !o)}
+                title="View live satellite processing and recent runs"
+              >
+                <StatusDot tone={hasActiveJobs ? "info" : "success"} pulse={hasActiveJobs} />
+                {hasActiveJobs ? (
+                  <>
+                    <span className="opt-txt">{activeJobs.length === 1 ? "Processing" : `${activeJobs.length} running`}</span>
+                    <b>{activeJobs[0].pct}%</b>
+                  </>
+                ) : (
+                  <>
+                    <span className="opt-txt">Jobs</span>
+                    <b>{jobs.length}</b>
+                  </>
+                )}
+              </button>
+              {jobsOpen && (
+                <div className="jobpop" role="dialog" aria-label="Live processing queue">
+                  <div className="jobpop__head">
+                    <span>{hasActiveJobs ? `${activeJobs.length} active job${activeJobs.length > 1 ? "s" : ""}` : "Recent jobs"}</span>
+                    <span className="muted">Click to inspect</span>
+                  </div>
+                  <div className="jobpop__list">
+                    {jobs.map((j) => {
+                      const live = j.state === "running" || j.state === "queued";
+                      const title = j.parcel_name ? parcelLabel(j.parcel_name).title : j.parcel_id;
+                      const mins = Math.floor(Math.max(0, j.elapsed_s) / 60);
+                      const secs = Math.floor(Math.max(0, j.elapsed_s) % 60);
+                      const elapsed = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+                      return (
+                        <button key={j.id} type="button" className={`jobitem ${live ? "is-live" : ""}`} onClick={() => openJob(j)}>
+                          <div className="jobitem__top">
+                            <span className="jobitem__title">{title}</span>
+                            <Badge tone={j.state === "done" ? "success" : j.state === "failed" ? "danger" : "info"} dot={live} pulse={live}>
+                              {j.state === "running" ? `${j.pct}%` : j.state === "queued" ? "Queued" : j.state === "done" ? "Done" : "Failed"}
+                            </Badge>
+                          </div>
+                          <div className="jobitem__meta">
+                            <span>{j.kind === "period" ? "Payout period" : "Verification"} · {fmtDate(j.period_start)} → {fmtDate(j.period_end)}</span>
+                            <span>{elapsed}</span>
+                          </div>
+                          {live && (
+                            <div className="jobitem__bar">
+                              <span style={{ width: `${Math.max(4, Math.min(100, j.pct))}%` }} />
+                            </div>
+                          )}
+                          <div className="jobitem__msg">{j.message || j.stage}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           <Badge tone="accent" dot className="opt-badge">CKB Testnet</Badge>
           <button className="netpill" onClick={() => { setPage("map"); go({ kind: "network" }); }} title="Fiber nodes, payment channels and wallets">
             <span className="netpill__item"><StatusDot tone={netTone} pulse={!status} /> <span className="opt-txt">Fiber </span><b>{nodesOnline}/{nodes.length || "–"}</b></span>

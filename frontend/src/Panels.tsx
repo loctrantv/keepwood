@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  API_URL, Analysis, AssetInfo, Layers, Escrow, Page, Parcel, Period, PeriodState, RESULT_LABEL, Status, api, eventLabel, humanize, stateLabel, isBusyAnalysis, isBusyPeriod,
+  API_URL, Analysis, AssetInfo, JobProgress, Layers, Escrow, Page, Parcel, Period, PeriodState, RESULT_LABEL, Status, api, eventLabel, humanize, stateLabel, isBusyAnalysis, isBusyPeriod,
   parcelLabel, stacItemUrl,
 } from "./api";
 import {
@@ -510,7 +510,7 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
   }, [id, tick]);
   useEffect(() => {
     if (!p || !isBusyPeriod(p.state)) return;
-    const t = setTimeout(() => setTick((x) => x + 1), 2500);
+    const t = setTimeout(() => setTick((x) => x + 1), 1500);
     return () => clearTimeout(t);
   }, [p]);
 
@@ -572,6 +572,10 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
       </Card>
 
       {p.error && <Alert tone="danger" title="Period failed">{p.error}</Alert>}
+
+      {isBusyPeriod(p.state) && (p.progress || a?.progress) && (
+        <LivePipeline progress={(p.progress ?? a?.progress)!} />
+      )}
 
       {a && a.job === "done" && (
         <Card title="Verification report" icon="shield" onClick={() => onOpenAnalysis(a.id)} actions={<ResultBadge result={a.result} job={a.job} />}>
@@ -653,7 +657,7 @@ export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
   }, [id, tick]);
   useEffect(() => {
     if (!a || !(isBusyAnalysis(a) || anchoring)) return;
-    const t = setTimeout(() => setTick((x) => x + 1), 3000);
+    const t = setTimeout(() => setTick((x) => x + 1), isBusyAnalysis(a) ? 1500 : 2500);
     return () => clearTimeout(t);
   }, [a, anchoring]);
   useEffect(() => { if (a?.anchor_tx || a?.error) setAnchoring(false); }, [a?.anchor_tx, a?.error]);
@@ -692,7 +696,25 @@ export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
         {a.reason && <p>{a.reason}</p>}
       </Head>
       {a.error && <Alert tone="danger" title={a.job === "done" ? "Anchor failed" : "Check failed"}>{a.error}</Alert>}
-      {isBusyAnalysis(a) && <Alert tone="info" title="Checking satellite imagery">Fetching Sentinel-2 optical and Sentinel-1 radar imagery from Planetary Computer. This page updates automatically.</Alert>}
+      {isBusyAnalysis(a) && (
+        a.progress
+          ? <LivePipeline progress={a.progress} />
+          : <Alert tone="info" title="Checking satellite imagery">Fetching Sentinel-2 optical and Sentinel-1 radar imagery from Planetary Computer. This page updates automatically.</Alert>
+      )}
+      {!isBusyAnalysis(a) && a.progress && a.progress.steps.length > 0 && (
+        <Disclosure title="Processing log" count={a.progress.steps.length}>
+          <div className="disclosure-body">
+            <ul className="live-feed live-feed--compact">
+              {[...a.progress.steps].reverse().map((s, i) => (
+                <li key={i}>
+                  <Timestamp value={s.ts} seconds year={false} />
+                  <span>{s.message}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Disclosure>
+      )}
       {!isBusyAnalysis(a) && (
         <Card title="Re-analyze" icon="refresh" subtitle="Run a fresh satellite check without locking funds">
           <div className="row gap wrap">
@@ -867,6 +889,79 @@ function VerifyBox({ analysis }: { analysis: Analysis }) {
       {res && (res.match
         ? <Alert tone="success" title="Verified">This verification report was committed on chain before any payout decision.</Alert>
         : <Alert tone="danger" title="Not verified">The file or transaction does not match the anchored proof.</Alert>)}
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- live satellite pipeline progress
+
+const SAT_STAGES: { id: string; label: string }[] = [
+  { id: "grid", label: "10 m grid & prior loss" },
+  { id: "s2_period", label: "Sentinel-2 optical (period)" },
+  { id: "s2_baseline", label: "Sentinel-2 optical (3-yr baseline)" },
+  { id: "s1_radar", label: "Sentinel-1 radar fallback" },
+  { id: "landsat", label: "Landsat 2015 history" },
+  { id: "bundle", label: "Overlays & SHA-256 report" },
+];
+const STAGE_ORDER = ["queued", "hold_invoice", "funds_held", "grid", "s2_period", "s2_baseline", "s1_radar", "landsat", "bundle", "anchor", "settle", "refund", "done"];
+
+function fmtElapsed(sec: number) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+export function LivePipeline({ progress }: { progress: JobProgress }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (progress.state !== "running" && progress.state !== "queued") return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [progress.state]);
+
+  const startedMs = Date.parse(progress.started_at);
+  const elapsed = Number.isFinite(startedMs) && (progress.state === "running" || progress.state === "queued")
+    ? Math.max(progress.elapsed_s, (nowMs - startedMs) / 1000)
+    : progress.elapsed_s;
+  const curIdx = STAGE_ORDER.indexOf(progress.stage);
+  const radarSkipped = progress.steps.some((s) => s.stage === "s1_radar" && s.message.toLowerCase().includes("skipped"));
+
+  return (
+    <Card title={progress.state === "queued" ? "Queued for analysis" : "Live processing"} icon="satellite" tone="accent"
+      subtitle={`${fmtElapsed(elapsed)} elapsed · updates live`}
+      actions={<Badge tone="info" dot pulse>{progress.pct}%</Badge>}>
+      <div className="live-bar" role="progressbar" aria-valuenow={progress.pct} aria-valuemin={0} aria-valuemax={100}>
+        <span style={{ width: `${Math.max(3, Math.min(100, progress.pct))}%` }} />
+      </div>
+      <div className="live-msg">{progress.message || "Preparing satellite query..."}</div>
+      <ol className="live-stages">
+        {SAT_STAGES.map((st) => {
+          const i = STAGE_ORDER.indexOf(st.id);
+          const skipped = st.id === "s1_radar" && radarSkipped;
+          const done = !skipped && curIdx > i;
+          const active = !skipped && curIdx === i;
+          return (
+            <li key={st.id} className={skipped ? "is-skip" : done ? "is-done" : active ? "is-active" : ""}>
+              <span className="live-stages__dot">
+                {done ? <Icon name="check" size={11} /> : skipped ? "–" : active ? <span className="live-spin" /> : null}
+              </span>
+              <span>{st.label}</span>
+              {skipped && <em className="live-stages__tag">skipped</em>}
+            </li>
+          );
+        })}
+      </ol>
+      {progress.steps.length > 0 && (
+        <ul className="live-feed" aria-live="polite">
+          {[...progress.steps].reverse().slice(0, 14).map((s, i) => (
+            <li key={`${s.ts}-${i}`}>
+              <Timestamp value={s.ts} seconds year={false} />
+              <span>{s.message}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }

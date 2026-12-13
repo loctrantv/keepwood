@@ -1,7 +1,7 @@
 /* Keepwood UI kit: tokens + components. Dark, high-contrast, tuned for dense on-chain data. */
 :root {
-  --font-display: "Space Grotesk Variable", "Space Grotesk", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Space Grotesk Variable", "Space Grotesk", "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, Consolas, monospace;
 
   --bg: #06080c;
@@ -43,7 +43,7 @@
 .kw-muted { color: var(--text-3); }
 .mono { font-family: var(--font-mono); font-feature-settings: "zero" 1; letter-spacing: -0.01em; }
 .kw-eyebrow {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+  font-family: var(--font-display); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
   background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 
@@ -138,7 +138,7 @@
 .kw-cal { width: 268px; padding: 10px; }
 .kw-date .kw-popover { min-width: 268px; }
 .kw-cal__head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.kw-cal__title { font-weight: 600; font-size: 13.5px; }
+.kw-cal__title { font-family: var(--font-display); font-weight: 600; font-size: 13.5px; }
 .kw-cal__grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
 .kw-cal__dow { font-size: 10.5px; color: var(--text-3); text-align: center; padding: 4px 0; font-weight: 600; }
 .kw-cal__day {
@@ -214,7 +214,7 @@
 }
 .kw-alert__icon { margin-top: 2px; }
 .kw-alert__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.kw-alert__title { font-weight: 600; color: var(--text); }
+.kw-alert__title { font-family: var(--font-display); font-weight: 600; color: var(--text); }
 .kw-alert__text { color: var(--text-2); word-break: break-word; }
 .kw-alert__action { margin-top: 6px; }
 .kw-alert__close { margin: -4px -4px -4px 0; }
@@ -238,8 +238,8 @@
 .kw-card--accent { border-color: var(--accent-line); background: linear-gradient(180deg, rgba(62, 230, 163, .06), transparent 60%), var(--surface); }
 .kw-card--warning { border-color: rgba(251, 191, 36, .28); }
 .kw-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.kw-card__title { display: flex; align-items: flex-start; gap: 10px; font-weight: 600; font-size: 13.5px; }
-.kw-card__subtitle { font-size: 12px; font-weight: 400; color: var(--text-3); margin-top: 2px; }
+.kw-card__title { display: flex; align-items: flex-start; gap: 10px; font-family: var(--font-display); font-weight: 600; font-size: 13.5px; letter-spacing: -0.01em; }
+.kw-card__subtitle { font-family: var(--font-sans); font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--text-3); margin-top: 2px; }
 .kw-card__icon { width: 28px; height: 28px; border-radius: var(--r); display: grid; place-items: center; background: var(--surface-3); color: var(--accent); border: 1px solid var(--border); flex: none; margin-top: -3px; }
 .kw-card__actions { display: flex; gap: 6px; align-items: center; }
 
@@ -259,7 +259,7 @@
 
 .kw-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 22px 12px; border: 1px dashed var(--border-strong); border-radius: var(--r-lg); }
 .kw-empty__icon { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); color: var(--text-2); }
-.kw-empty__title { font-weight: 600; font-size: 13px; }
+.kw-empty__title { font-family: var(--font-display); font-weight: 600; font-size: 13px; }
 .kw-empty__text { font-size: 12px; color: var(--text-3); max-width: 280px; line-height: 1.5; }
 
 .kw-skeleton { display: block; border-radius: var(--r-sm); background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: kw-shimmer 1.3s linear infinite; }

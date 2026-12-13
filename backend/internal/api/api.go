@@ -49,6 +49,7 @@ func (a *API) Router() http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/status", a.status)
 		r.Get("/stats", a.stats)
+		r.Get("/jobs", a.listJobs)
 		r.Get("/admin/verify", a.verifyAdmin)
 		r.Get("/parcels", a.listParcels)
 		r.With(a.rate).Post("/parcels", a.createParcel)
@@ -565,10 +566,11 @@ func summarize(bundle string) *summary {
 
 type analysisOut struct {
 	*store.Analysis
-	Summary    *summary        `json:"summary,omitempty"`
-	Overlay    json.RawMessage `json:"overlay,omitempty"`
-	Bundle     json.RawMessage `json:"bundle,omitempty"`
-	ExplorerTx string          `json:"explorer_tx,omitempty"`
+	Summary    *summary           `json:"summary,omitempty"`
+	Overlay    json.RawMessage    `json:"overlay,omitempty"`
+	Bundle     json.RawMessage    `json:"bundle,omitempty"`
+	ExplorerTx string             `json:"explorer_tx,omitempty"`
+	Progress   *service.JobStatus `json:"progress,omitempty"`
 }
 
 func (a *API) analysisView(an *store.Analysis, full bool) analysisOut {
@@ -583,8 +585,15 @@ func (a *API) analysisView(an *store.Analysis, full bool) analysisOut {
 		if an.Bundle != "" {
 			o.Bundle = json.RawMessage(an.Bundle)
 		}
+		if pr := a.svc.Progress.Get(an.ID); pr != nil {
+			o.Progress = pr
+		}
 	}
 	return o
+}
+
+func (a *API) listJobs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, 200, a.svc.Progress.List())
 }
 
 // pageParams reads ?limit=&offset=. Without limit the old unpaged list is returned (oldest first).
@@ -731,11 +740,12 @@ func (a *API) verifyAnalysis(w http.ResponseWriter, r *http.Request) {
 
 type periodOut struct {
 	*store.Period
-	Amount    float64        `json:"amount"`               // display units of Asset
-	AmountCKB float64        `json:"amount_ckb,omitempty"` // CKB periods only, kept for older clients
-	Preimage  string         `json:"preimage,omitempty"`
-	Events    []*store.Event `json:"events,omitempty"`
-	Analysis  *analysisOut   `json:"analysis,omitempty"`
+	Amount    float64            `json:"amount"`               // display units of Asset
+	AmountCKB float64            `json:"amount_ckb,omitempty"` // CKB periods only, kept for older clients
+	Preimage  string             `json:"preimage,omitempty"`
+	Events    []*store.Event     `json:"events,omitempty"`
+	Analysis  *analysisOut       `json:"analysis,omitempty"`
+	Progress  *service.JobStatus `json:"progress,omitempty"`
 }
 
 func (a *API) periodView(ctx context.Context, p *store.Period, full bool) periodOut {
@@ -748,6 +758,9 @@ func (a *API) periodView(ctx context.Context, p *store.Period, full bool) period
 	}
 	if full {
 		o.Events, _ = a.st.ListEvents(ctx, p.ID)
+		if pr := a.svc.Progress.Get(p.ID); pr != nil {
+			o.Progress = pr
+		}
 	}
 	if p.AnalysisID != "" {
 		if an, err := a.st.GetAnalysis(ctx, p.AnalysisID); err == nil {

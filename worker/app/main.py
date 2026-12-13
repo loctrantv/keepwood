@@ -3,14 +3,18 @@
 Run: uvicorn app.main:app --host 127.0.0.1 --port 8791
 """
 from datetime import date
+import json
+import queue
+import threading
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app import analyze as analyzer
 from app import stac_search
 
-app = FastAPI(title="keepwood-worker", version="0.2.0")
+app = FastAPI(title="keepwood-worker", version="0.3.0")
 
 
 class SearchRequest(BaseModel):
@@ -46,6 +50,17 @@ class AnalyzeRequest(BaseModel):
     history_year: int | None = 2015
 
 
+def _pack_result(r: dict) -> dict:
+    b = r["bundle"]
+    return {
+        "bundle_canonical": analyzer.canonical(b).decode(),
+        "bundle_sha256": r["bundle_sha256"],
+        "status": b["status"],
+        "reason": b["reason"],
+        "overlay": r["overlay"],
+    }
+
+
 # Plain def: FastAPI runs it in a thread pool, so /health stays responsive during long analyses.
 @app.post("/analyze")
 def analyze(req: AnalyzeRequest):
@@ -58,11 +73,39 @@ def analyze(req: AnalyzeRequest):
                              req.history_year, req.parcel_id, record_history=req.record_history)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    b = r["bundle"]
-    return {
-        "bundle_canonical": analyzer.canonical(b).decode(),
-        "bundle_sha256": r["bundle_sha256"],
-        "status": b["status"],
-        "reason": b["reason"],
-        "overlay": r["overlay"],
-    }
+    return _pack_result(r)
+
+
+@app.post("/analyze/stream")
+def analyze_stream(req: AnalyzeRequest):
+    if req.end <= req.start:
+        raise HTTPException(400, "end must be after start")
+    if (req.end - req.start).days > 120:
+        raise HTTPException(400, "period is limited to 120 days")
+    q: queue.Queue = queue.Queue()
+
+    def on_progress(stage: str, pct: int, message: str):
+        q.put({"type": "progress", "stage": stage, "pct": pct, "message": message})
+
+    def run():
+        try:
+            r = analyzer.analyze(
+                req.aoi, req.start, req.end, req.baseline_start, req.baseline_end,
+                req.history_year, req.parcel_id, record_history=req.record_history, on_progress=on_progress,
+            )
+            q.put({"type": "result", "data": _pack_result(r)})
+        except Exception as e:  # noqa: BLE001
+            q.put({"type": "error", "error": str(e)})
+        finally:
+            q.put(None)
+
+    threading.Thread(target=run, daemon=True).start()
+
+    def gen():
+        while True:
+            ev = q.get()
+            if ev is None:
+                break
+            yield (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")

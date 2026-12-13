@@ -90,6 +90,32 @@ export interface Bundle {
   reason: string;
 }
 
+export interface ProgressStep {
+  ts: string;
+  stage: string;
+  pct: number;
+  message: string;
+}
+
+export interface JobProgress {
+  id: string;
+  kind: "analysis" | "period";
+  analysis_id?: string;
+  period_id?: string;
+  parcel_id: string;
+  parcel_name: string;
+  period_start: string;
+  period_end: string;
+  state: "queued" | "running" | "done" | "failed";
+  stage: string;
+  pct: number;
+  message: string;
+  started_at: string;
+  updated_at: string;
+  elapsed_s: number;
+  steps: ProgressStep[];
+}
+
 export interface Analysis {
   id: string;
   parcel_id: string;
@@ -106,6 +132,7 @@ export interface Analysis {
   updated_at: string;
   overlay?: Overlay;
   bundle?: Bundle;
+  progress?: JobProgress;
   summary?: { loss_ha: number | null; clean_share: number | null; baseline_forest_ha: number | null; vh_change_db?: number; stock_tco2e?: number; emitted_tco2e?: number; prior_loss_ha?: number };
 }
 
@@ -135,6 +162,7 @@ export interface Period {
   updated_at: string;
   events?: PeriodEvent[];
   analysis?: Analysis;
+  progress?: JobProgress;
 }
 
 export interface Channel { channel_id: string; peer: string; state: string; asset: string; local: number; remote: number }
@@ -226,6 +254,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => req<Status>("/api/status"),
+  jobs: () => req<JobProgress[]>("/api/jobs"),
   verifyAdmin: () => req<{ ok: boolean }>("/api/admin/verify"),
   parcels: () => req<Parcel[]>("/api/parcels"),
   createParcel: (name: string, geometry: Geometry, note?: string, source?: string) =>
