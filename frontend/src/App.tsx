@@ -46,9 +46,14 @@ export default function App() {
   const [drawing, setDrawing] = useState(false);
   const [drawClosed, setDrawClosed] = useState(false);
   const [draft, setDraft] = useState<[number, number][]>([]);
+  const [selectedVertex, setSelectedVertex] = useState<number | null>(null);
   const [draftName, setDraftName] = useState("");
   const [drawErr, setDrawErr] = useState("");
   const [saving, setSaving] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sheet, setSheet] = useState<"peek" | "half" | "full">("peek");
+  const getMapCenterRef = useRef<(() => [number, number] | null) | null>(null);
+  const dragStartY = useRef<number | null>(null);
   const [showNotice, setShowNotice] = useState(() => {
     try { return localStorage.getItem(NOTICE_KEY) !== "1"; } catch { return true; }
   });
@@ -92,14 +97,23 @@ export default function App() {
     }
   }, [apiDown, toast, dismiss]);
 
-  const go = (v: View) => { setHistory((h) => [...h, view]); setView(v); };
+  const go = (v: View) => {
+    setHistory((h) => [...h, view]);
+    setView(v);
+    setDrawerOpen(false);
+    if (v.kind === "parcel") setSheet("half");
+    else if (v.kind === "analysis" || v.kind === "period" || v.kind === "network") setSheet("full");
+    else setSheet("peek");
+  };
   const back = () => {
     const n = [...history];
     const prev = n.pop();
     setHistory(n);
-    setView(prev ?? { kind: "intro" });
+    const target = prev ?? { kind: "intro" as const };
+    setView(target);
+    setSheet(target.kind === "intro" ? "peek" : target.kind === "parcel" ? "half" : "full");
   };
-  const home = () => { setHistory([]); setView({ kind: "intro" }); };
+  const home = () => { setHistory([]); setView({ kind: "intro" }); setSheet("peek"); setDrawerOpen(false); };
   const selectedId = view.kind === "parcel" ? view.id : view.kind === "analysis" || view.kind === "period" ? view.parcelId : null;
   const selected = parcels.find((p) => p.id === selectedId) ?? null;
 
@@ -137,16 +151,43 @@ export default function App() {
     setDrawing(true);
     setDrawClosed(false);
     setDraft([]);
+    setSelectedVertex(null);
     setDraftName("");
     setDrawErr("");
+    setDrawerOpen(false);
+    setSheet("peek");
   }
 
   function cancelDrawing() {
     setDrawing(false);
     setDrawClosed(false);
     setDraft([]);
+    setSelectedVertex(null);
     setDraftName("");
     setDrawErr("");
+  }
+
+  function addCenterPoint() {
+    const pt = getMapCenterRef.current?.();
+    if (!pt || drawClosed) return;
+    setDrawErr("");
+    setDraft((d) => [...d, pt]);
+  }
+
+  function cycleSheet() {
+    setSheet((s) => (s === "peek" ? "half" : s === "half" ? "full" : "peek"));
+  }
+
+  function onSheetTouchStart(e: React.TouchEvent) {
+    dragStartY.current = e.touches[0].clientY;
+  }
+
+  function onSheetTouchEnd(e: React.TouchEvent) {
+    if (dragStartY.current == null) return;
+    const dy = e.changedTouches[0].clientY - dragStartY.current;
+    dragStartY.current = null;
+    if (dy < -32) setSheet((s) => (s === "peek" ? "half" : "full"));
+    else if (dy > 32) setSheet((s) => (s === "full" ? "half" : "peek"));
   }
 
   async function saveDraft() {
@@ -179,15 +220,23 @@ export default function App() {
 
   const pt = selected ? parcelLabel(selected.name).title : "Parcel";
   const crumb = view.kind === "network" ? "Network" : view.kind === "analysis" ? `${pt} / Verification report` : view.kind === "period" ? `${pt} / Payout period` : pt;
+  const sheetTitle = view.kind === "intro" ? "Keepwood overview" : crumb;
 
   return (
-    <div className={`app ${page !== "map" ? "is-impact" : ""}`}>
+    <div className={`app ${page !== "map" ? "is-impact" : ""} sheet-${sheet} ${drawerOpen ? "drawer-open" : ""}`}>
       <header className="top">
-        <button className="brand" onClick={() => { setPage("map"); home(); }} aria-label="Keepwood home">
-          <Logo />
-          <span className="brand__name">Keepwood</span>
-          <span className="brand__tag">Satellite-verified forest payouts on Fiber</span>
-        </button>
+        <div className="top__left">
+          {page === "map" && (
+            <button type="button" className="mob-menu" aria-label="Open sites list" aria-expanded={drawerOpen} onClick={() => setDrawerOpen((o) => !o)}>
+              <Icon name={drawerOpen ? "x" : "menu"} size={18} />
+            </button>
+          )}
+          <button className="brand" onClick={() => { setPage("map"); home(); }} aria-label="Keepwood home">
+            <Logo />
+            <span className="brand__name">Keepwood</span>
+            <span className="brand__tag">Satellite-verified forest payouts on Fiber</span>
+          </button>
+        </div>
         <nav className="topnav" aria-label="Pages">
           <button type="button" className={page === "map" ? "is-active" : ""} aria-current={page === "map" ? "page" : undefined} onClick={() => setPage("map")}>
             <Icon name="layers" size={14} /> Explorer
@@ -197,9 +246,9 @@ export default function App() {
           </button>
         </nav>
         <div className="top__right">
-          <Badge tone="accent" dot>CKB Testnet</Badge>
+          <Badge tone="accent" dot className="opt-badge">CKB Testnet</Badge>
           <button className="netpill" onClick={() => { setPage("map"); go({ kind: "network" }); }} title="Fiber nodes, payment channels and wallets">
-            <span className="netpill__item"><StatusDot tone={netTone} pulse={!status} /> Fiber <b>{nodesOnline}/{nodes.length || "–"}</b></span>
+            <span className="netpill__item"><StatusDot tone={netTone} pulse={!status} /> <span className="opt-txt">Fiber </span><b>{nodesOnline}/{nodes.length || "–"}</b></span>
             <span className="netpill__sep opt" />
             <span className="netpill__item opt"><Icon name="cpu" size={14} /> Analyzer <b>{status ? (status.worker_ok ? "online" : "down") : "…"}</b></span>
           </button>
@@ -207,7 +256,13 @@ export default function App() {
         </div>
       </header>
 
+      {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
+
       <aside className="side">
+        <div className="side__mobhead">
+          <span>Monitored sites</span>
+          <IconButton icon="x" size="sm" label="Close sites drawer" onClick={() => setDrawerOpen(false)} />
+        </div>
         <section className="side__section">
           <div className="side__title"><span>Reference sites</span><span className="count">{presets.length}</span></div>
           <ul className="plist">
@@ -247,32 +302,53 @@ export default function App() {
           drawing={drawing}
           drawClosed={drawClosed}
           draftPoints={draft}
+          selectedVertex={selectedVertex}
+          getMapCenterRef={getMapCenterRef}
           onSelect={(id) => go({ kind: "parcel", id })}
           onStartDraw={startDrawing}
-          onDraftPoint={(pt) => { setDrawErr(""); setDraft((d) => [...d, pt]); }}
+          onDraftPoint={(pt) => { setDrawErr(""); setSelectedVertex(null); setDraft((d) => [...d, pt]); }}
           onUpdateDraftPoint={(i, pt) => setDraft((d) => d.map((p, k) => (k === i ? pt : p)))}
-          onRemoveDraftPoint={(i) => setDraft((d) => {
-            const next = d.filter((_, k) => k !== i);
-            if (next.length < 3) setDrawClosed(false);
-            return next;
-          })}
-          onCloseDraft={() => setDrawClosed(true)}
+          onSelectVertex={setSelectedVertex}
+          onRemoveDraftPoint={(i) => {
+            setSelectedVertex(null);
+            setDraft((d) => {
+              const next = d.filter((_, k) => k !== i);
+              if (next.length < 3) setDrawClosed(false);
+              return next;
+            });
+          }}
+          onCloseDraft={() => { setSelectedVertex(null); setDrawClosed(true); }}
         />
         {drawing && (
           <MapDrawHUD
             points={draft}
             closed={drawClosed}
+            selectedVertex={selectedVertex}
             name={draftName}
             error={drawErr}
             saving={saving}
             onNameChange={setDraftName}
-            onUndo={() => setDraft((d) => {
-              const next = d.slice(0, -1);
-              if (next.length < 3) setDrawClosed(false);
-              return next;
-            })}
-            onClear={() => { setDraft([]); setDrawClosed(false); setDrawErr(""); }}
-            onToggleClosed={() => setDrawClosed((c) => !c)}
+            onAddCenter={addCenterPoint}
+            onRemoveSelectedVertex={() => {
+              if (selectedVertex == null) return;
+              const idx = selectedVertex;
+              setSelectedVertex(null);
+              setDraft((d) => {
+                const next = d.filter((_, k) => k !== idx);
+                if (next.length < 3) setDrawClosed(false);
+                return next;
+              });
+            }}
+            onUndo={() => {
+              setSelectedVertex(null);
+              setDraft((d) => {
+                const next = d.slice(0, -1);
+                if (next.length < 3) setDrawClosed(false);
+                return next;
+              });
+            }}
+            onClear={() => { setDraft([]); setSelectedVertex(null); setDrawClosed(false); setDrawErr(""); }}
+            onToggleClosed={() => { setSelectedVertex(null); setDrawClosed((c) => !c); }}
             onSave={saveDraft}
             onImportGeoJSON={importDraftGeoJSON}
             onCancel={cancelDrawing}
@@ -286,6 +362,15 @@ export default function App() {
       </main>
 
       <section className="panel">
+        <div className="sheet-grip" onClick={cycleSheet} onTouchStart={onSheetTouchStart} onTouchEnd={onSheetTouchEnd}
+          role="button" tabIndex={0} aria-label={sheet === "peek" ? "Expand details" : "Adjust panel height"}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), cycleSheet())}>
+          <span className="sheet-grip__bar" />
+          <div className="sheet-grip__row">
+            <span className="sheet-grip__title">{sheetTitle}</span>
+            <span className="sheet-grip__hint">{sheet === "peek" ? "Details ▲" : sheet === "half" ? "Full ▲" : "Map ▼"}</span>
+          </div>
+        </div>
         {view.kind !== "intro" && (
           <div className="panel__bar">
             <IconButton icon="arrowLeft" label="Back" size="sm" onClick={history.length ? back : home} />

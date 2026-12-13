@@ -45,6 +45,7 @@ const P: Record<string, string> = {
   maximize: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18",
   map: "M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14",
+  menu: "M4 7h16M4 12h16M4 17h16",
 };
 
 export type IconName = keyof typeof P;

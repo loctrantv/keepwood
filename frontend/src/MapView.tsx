@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { MutableRefObject, useEffect, useRef, useState } from "react";
 import maplibregl, { GeoJSONSource, ImageSource, LngLatBoundsLike, Map as MLMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { RESULT_LABEL, humanize, parcelLabel } from "./api";
@@ -20,10 +20,13 @@ interface Props {
   drawing: boolean;
   drawClosed: boolean;
   draftPoints: LngLat[];
+  selectedVertex: number | null;
+  getMapCenterRef: MutableRefObject<(() => LngLat | null) | null>;
   onSelect: (id: string) => void;
   onStartDraw: () => void;
   onDraftPoint: (p: LngLat) => void;
   onUpdateDraftPoint: (index: number, p: LngLat) => void;
+  onSelectVertex: (index: number | null) => void;
   onRemoveDraftPoint: (index: number) => void;
   onCloseDraft: () => void;
 }
@@ -286,8 +289,13 @@ export default function MapView(p: Props) {
     });
 
     map.current = m;
+    cb.current.getMapCenterRef.current = () => {
+      const c = m.getCenter();
+      return [+c.lng.toFixed(6), +c.lat.toFixed(6)];
+    };
     const ms = markers.current;
     return () => {
+      cb.current.getMapCenterRef.current = null;
       vertexMarkers.current.forEach((v) => v.remove());
       vertexMarkers.current = [];
       ms.forEach((v) => v.marker.remove());
@@ -391,13 +399,15 @@ export default function MapView(p: Props) {
         const dot = document.createElement("div");
         const isFirst = idx === 0;
         const closable = isFirst && !drawClosed && draftPoints.length >= 3;
-        dot.className = `vtx ${isFirst ? "vtx--first" : ""} ${closable ? "vtx--closable" : ""}`;
+        const isSel = cb.current.selectedVertex === idx;
+        dot.className = `vtx ${isFirst ? "vtx--first" : ""} ${closable ? "vtx--closable" : ""} ${isSel ? "vtx--selected" : ""}`;
         dot.title = closable
           ? "Click to close polygon · Drag to adjust · Right-click to remove"
           : `Vertex ${idx + 1} · Drag to adjust · Right-click to remove`;
         dot.addEventListener("click", (ev) => {
           ev.stopPropagation();
           if (closable) cb.current.onCloseDraft();
+          else cb.current.onSelectVertex(cb.current.selectedVertex === idx ? null : idx);
         });
         dot.addEventListener("contextmenu", (ev) => {
           ev.preventDefault();
@@ -419,7 +429,7 @@ export default function MapView(p: Props) {
 
   useEffect(sync, [
     p.parcels, p.selectedId, p.resultByParcel, p.overlay, p.overlayOpacity,
-    p.showNdvi, p.showLoss, p.showPrior, p.drawing, p.drawClosed, p.draftPoints,
+    p.showNdvi, p.showLoss, p.showPrior, p.drawing, p.drawClosed, p.draftPoints, p.selectedVertex,
   ]);
 
   function fitSelected() {
@@ -448,6 +458,7 @@ export default function MapView(p: Props) {
   return (
     <>
       <div ref={el} className="map" />
+      {p.drawing && !p.drawClosed && <div className="map-reticle" aria-hidden="true" />}
 
       {/* Professional GIS vertical toolbar */}
       <div className="maptools" role="toolbar" aria-label="Map tools">

@@ -25,6 +25,7 @@ export default function MapTimeline({ parcelId, layers, opacity, onOpacityChange
   const [idx, setIdx] = useState(-1);
   const [playing, setPlaying] = useState(false);
   const [shown, setShown] = useState<Analysis | null>(null);
+  const [layersOpen, setLayersOpen] = useState(false);
   const cache = useRef(new Map<string, Analysis>());
   const sel = useRef(onSelect);
   sel.current = onSelect;
@@ -131,27 +132,36 @@ export default function MapTimeline({ parcelId, layers, opacity, onOpacityChange
         </div>
 
         <div className="mt__right">
-          <div className="mt__layers" role="group" aria-label="Map overlay layers">
-            <button type="button" className={layers.loss ? "is-on" : ""} aria-pressed={layers.loss}
-              onClick={() => layers.set("loss", !layers.loss)} title="New forest loss detected during this period">
-              <i className="sw sw--loss" />New loss
+          <div className="mt__layers-wrap">
+            <button type="button" className={`mt__layers-btn ${layersOpen ? "is-on" : ""}`} aria-expanded={layersOpen}
+              onClick={() => setLayersOpen((o) => !o)}>
+              <Icon name="layers" size={14} />
+              <span>Layers</span>
             </button>
-            <button type="button" className={layers.ndvi ? "is-on" : ""} aria-pressed={layers.ndvi}
-              onClick={() => layers.set("ndvi", !layers.ndvi)} title="Vegetation greenness index (NDVI)">
-              <i className="sw sw--ndvi" />NDVI
-            </button>
-            <button type="button" className={layers.prior ? "is-on" : ""} aria-pressed={layers.prior}
-              onClick={() => layers.set("prior", !layers.prior)} title="Prior forest loss excluded from standing forest">
-              <i className="sw sw--prior" />Prior loss
-            </button>
+            <div className={`mt__layers-box ${layersOpen ? "is-open" : ""}`}>
+              <div className="mt__layers" role="group" aria-label="Map overlay layers">
+                <button type="button" className={layers.loss ? "is-on" : ""} aria-pressed={layers.loss}
+                  onClick={() => layers.set("loss", !layers.loss)} title="New forest loss detected during this period">
+                  <i className="sw sw--loss" />New loss
+                </button>
+                <button type="button" className={layers.ndvi ? "is-on" : ""} aria-pressed={layers.ndvi}
+                  onClick={() => layers.set("ndvi", !layers.ndvi)} title="Vegetation greenness index (NDVI)">
+                  <i className="sw sw--ndvi" />NDVI
+                </button>
+                <button type="button" className={layers.prior ? "is-on" : ""} aria-pressed={layers.prior}
+                  onClick={() => layers.set("prior", !layers.prior)} title="Prior forest loss excluded from standing forest">
+                  <i className="sw sw--prior" />Prior loss
+                </button>
+              </div>
+              {anyLayer && (
+                <label className="mt__opacity" title={`Overlay opacity: ${Math.round(opacity * 100)}%`}>
+                  <input type="range" min={20} max={100} step={5} value={Math.round(opacity * 100)}
+                    aria-label="Overlay opacity" onChange={(e) => onOpacityChange(Number(e.target.value) / 100)} />
+                  <span>{Math.round(opacity * 100)}%</span>
+                </label>
+              )}
+            </div>
           </div>
-          {anyLayer && (
-            <label className="mt__opacity" title={`Overlay opacity: ${Math.round(opacity * 100)}%`}>
-              <input type="range" min={20} max={100} step={5} value={Math.round(opacity * 100)}
-                aria-label="Overlay opacity" onChange={(e) => onOpacityChange(Number(e.target.value) / 100)} />
-              <span>{Math.round(opacity * 100)}%</span>
-            </label>
-          )}
         </div>
       </div>
 

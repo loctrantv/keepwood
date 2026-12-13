@@ -9,10 +9,13 @@ const MAX_HA = 12000;
 interface Props {
   points: LngLat[];
   closed: boolean;
+  selectedVertex?: number | null;
   name: string;
   error: string;
   saving: boolean;
   onNameChange: (v: string) => void;
+  onAddCenter?: () => void;
+  onRemoveSelectedVertex?: () => void;
   onUndo: () => void;
   onClear: () => void;
   onToggleClosed: () => void;
@@ -36,7 +39,7 @@ function parseGeoJSONFile(raw: string): Geometry {
 }
 
 export default function MapDrawHUD({
-  points, closed, name, error, saving, onNameChange, onUndo, onClear, onToggleClosed, onSave, onImportGeoJSON, onCancel,
+  points, closed, selectedVertex, name, error, saving, onNameChange, onAddCenter, onRemoveSelectedVertex, onUndo, onClear, onToggleClosed, onSave, onImportGeoJSON, onCancel,
 }: Props) {
   const areaHa = useMemo(() => ringAreaHa(points), [points]);
   const perimKm = useMemo(() => ringPerimeterKm(points), [points]);
@@ -93,6 +96,16 @@ export default function MapDrawHUD({
         </div>
 
         <div className="drawhud__btns">
+          {!closed && onAddCenter && (
+            <Button size="sm" variant="primary" icon="plus" className="drawhud__addcenter" onClick={onAddCenter}>
+              Add corner
+            </Button>
+          )}
+          {selectedVertex != null && onRemoveSelectedVertex && (
+            <Button size="sm" variant="danger" icon="trash" onClick={onRemoveSelectedVertex}>
+              Remove #{selectedVertex + 1}
+            </Button>
+          )}
           {!points.length && (
             <FileButton size="sm" variant="outline" accept=".geojson,.json,application/geo+json,application/json"
               onFile={async (f) => {

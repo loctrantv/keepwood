@@ -141,7 +141,8 @@ function MonthlyChart({ s }: { s: Stats }) {
               })}
               {tot > 0 && <text x={cx} y={y(tot) - 6} className="st-cap" textAnchor="middle">{tot}</text>}
               <text x={cx} y={H - 8} className="st-tick" textAnchor="middle">{monthShort(r.month)}</text>
-              <rect x={cx - band / 2} y={pad.t} width={band} height={ih + pad.b} fill="transparent" onMouseEnter={() => setHov(i)} />
+              <rect x={cx - band / 2} y={pad.t} width={band} height={ih + pad.b} fill="transparent"
+                onMouseEnter={() => setHov(i)} onClick={() => setHov((cur) => (cur === i ? null : i))} />
             </g>
           );
         })}
@@ -193,7 +194,8 @@ function SourceBar({ s }: { s: Stats }) {
           const share = p.v / tot;
           return (
             <div key={p.key} className="st-seg__part" style={{ flexGrow: p.v, background: p.color }} tabIndex={0}
-              onMouseEnter={() => setHov(p.key)} onFocus={() => setHov(p.key)} onBlur={() => setHov(null)}>
+              onMouseEnter={() => setHov(p.key)} onFocus={() => setHov(p.key)} onBlur={() => setHov(null)}
+              onClick={() => setHov((cur) => (cur === p.key ? null : p.key))}>
               {share >= 0.16 && <span>{Math.round(share * 100)}%</span>}
             </div>
           );
@@ -329,10 +331,14 @@ function LossChart({ s }: { s: Stats }) {
     });
     return d;
   };
-  const onMove = (e: React.MouseEvent<SVGRectElement>) => {
-    const bx = e.currentTarget.getBoundingClientRect();
-    const rel = ((e.clientX - bx.left) / bx.width) * (months.length - 1);
+  const pickAtClientX = (clientX: number, el: SVGRectElement) => {
+    const bx = el.getBoundingClientRect();
+    const rel = ((clientX - bx.left) / bx.width) * (months.length - 1);
     setHov(Math.max(0, Math.min(months.length - 1, Math.round(rel))));
+  };
+  const onMove = (e: React.MouseEvent<SVGRectElement>) => pickAtClientX(e.clientX, e.currentTarget);
+  const onTouch = (e: React.TouchEvent<SVGRectElement>) => {
+    if (e.touches[0]) pickAtClientX(e.touches[0].clientX, e.currentTarget);
   };
   // direct label only on the series the story is about: the one with the largest loss
   const top = series.reduce((a, b) => (Math.max(...b.vals.map((v) => v ?? 0)) > Math.max(...a.vals.map((v) => v ?? 0)) ? b : a));
@@ -359,7 +365,8 @@ function LossChart({ s }: { s: Stats }) {
             {nf.format(top.vals[topLast]!)} ha
           </text>
         )}
-        <rect x={pad.l} y={pad.t} width={iw} height={ih} fill="transparent" onMouseMove={onMove} />
+        <rect x={pad.l} y={pad.t} width={iw} height={ih} fill="transparent"
+          onMouseMove={onMove} onTouchStart={onTouch} onTouchMove={onTouch} onClick={onMove} />
       </svg>
       {hov !== null && (
         <Tip x={Math.min(Math.max(x(hov), 100), w - 100)} y={pad.t}>
