@@ -585,6 +585,8 @@ func (a *API) analysisView(an *store.Analysis, full bool) analysisOut {
 		if an.Bundle != "" {
 			o.Bundle = json.RawMessage(an.Bundle)
 		}
+	}
+	if full || an.Job == "queued" || an.Job == "running" {
 		if pr := a.svc.Progress.Get(an.ID); pr != nil {
 			o.Progress = pr
 		}
@@ -758,6 +760,8 @@ func (a *API) periodView(ctx context.Context, p *store.Period, full bool) period
 	}
 	if full {
 		o.Events, _ = a.st.ListEvents(ctx, p.ID)
+	}
+	if full || (p.State != "settled" && p.State != "refunded" && p.State != "failed") {
 		if pr := a.svc.Progress.Get(p.ID); pr != nil {
 			o.Progress = pr
 		}

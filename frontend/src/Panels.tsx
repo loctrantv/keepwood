@@ -85,13 +85,102 @@ function ErrorState({ msg }: { msg: string }) {
   return <div className="panel-body"><Alert tone="danger" title="Could not load">{msg}</Alert></div>;
 }
 
+export function analysisToJob(a: Analysis, parcelName = ""): JobProgress {
+  if (a.progress) return a.progress;
+  const startedMs = Date.parse(a.created_at);
+  const elapsed = Number.isFinite(startedMs) ? Math.max(0, (Date.now() - startedMs) / 1000) : 0;
+  const queued = a.job === "queued";
+  const done = a.job === "done";
+  const failed = a.job === "failed";
+  return {
+    id: a.id,
+    kind: "analysis",
+    analysis_id: a.id,
+    parcel_id: a.parcel_id,
+    parcel_name: parcelName,
+    period_start: a.period_start,
+    period_end: a.period_end,
+    state: a.job,
+    stage: done ? "done" : failed ? "failed" : queued ? "queued" : "s2_period",
+    pct: done ? 100 : queued ? 5 : 35,
+    message: done
+      ? `${RESULT_LABEL[a.result] ?? humanize(a.result)}${a.reason ? `: ${a.reason}` : ""}`
+      : failed
+        ? a.error || "Satellite check failed"
+        : queued
+          ? "Queued — starting Sentinel-2 / Sentinel-1 / Landsat query..."
+          : "Fetching & processing Sentinel-2 optical, Sentinel-1 radar, and Landsat imagery...",
+    started_at: a.created_at,
+    updated_at: a.updated_at,
+    elapsed_s: elapsed,
+    steps: [
+      {
+        ts: a.updated_at || a.created_at,
+        stage: queued ? "queued" : "s2_period",
+        pct: queued ? 5 : 35,
+        message: queued
+          ? "Analysis queued on server; waiting for satellite worker..."
+          : "Satellite worker is fetching scenes from Microsoft Planetary Computer...",
+      },
+    ],
+  };
+}
+
+export function periodToJob(p: Period, parcelName = ""): JobProgress {
+  if (p.progress) return p.progress;
+  if (p.analysis?.progress) return p.analysis.progress;
+  const startedMs = Date.parse(p.created_at);
+  const elapsed = Number.isFinite(startedMs) ? Math.max(0, (Date.now() - startedMs) / 1000) : 0;
+  const stageMap: Record<string, { stage: string; pct: number; msg: string }> = {
+    created: { stage: "queued", pct: 4, msg: "Opening payout period..." },
+    awaiting_invoice: { stage: "hold_invoice", pct: 6, msg: "Waiting for steward hold invoice..." },
+    invoice_created: { stage: "hold_invoice", pct: 10, msg: "Hold invoice issued; locking funds on Fiber..." },
+    funds_held: { stage: "funds_held", pct: 16, msg: "Funds locked in channel; starting satellite check..." },
+    analyzing: { stage: "s2_period", pct: 48, msg: "Fetching Sentinel-2 optical, Sentinel-1 radar & Landsat imagery..." },
+    analyzed: { stage: "anchor", pct: 84, msg: "Satellite check done; anchoring SHA-256 hash on CKB..." },
+    anchored: { stage: "settle", pct: 94, msg: "Anchored on CKB; settling or refunding Fiber hold invoice..." },
+  };
+  const busy = isBusyPeriod(p.state);
+  const cur = stageMap[p.state] ?? {
+    stage: p.state === "failed" ? "failed" : "done",
+    pct: p.state === "failed" ? 0 : 100,
+    msg: p.error || stateLabel(p.state),
+  };
+  const steps = (p.events ?? []).slice(-12).map((ev) => ({
+    ts: ev.ts,
+    stage: ev.kind,
+    pct: cur.pct,
+    message: `${eventLabel(ev.kind)}: ${ev.detail}`,
+  }));
+  return {
+    id: p.id,
+    kind: "period",
+    period_id: p.id,
+    analysis_id: p.analysis_id || undefined,
+    parcel_id: p.parcel_id,
+    parcel_name: parcelName,
+    period_start: p.period_start,
+    period_end: p.period_end,
+    state: p.state === "failed" ? "failed" : busy ? "running" : "done",
+    stage: cur.stage,
+    pct: cur.pct,
+    message: cur.msg,
+    started_at: p.created_at,
+    updated_at: p.updated_at,
+    elapsed_s: elapsed,
+    steps,
+  };
+}
+
 // ---------------------------------------------------------------- parcel panel
 
 export function ParcelPanel(props: {
   parcel: Parcel;
   assets?: AssetInfo[];
-  onOpenAnalysis: (id: string) => void;
-  onOpenPeriod: (id: string) => void;
+  activeJobs?: JobProgress[];
+  onOpenAnalysis: (id: string, initial?: Analysis) => void;
+  onOpenPeriod: (id: string, initial?: Period) => void;
+  onJobStarted?: (job: JobProgress) => void;
   onResult: (parcelId: string, result: string) => void;
 }) {
   const { parcel } = props;
@@ -174,11 +263,13 @@ export function ParcelPanel(props: {
       if (kind === "period") {
         const p = await api.runPeriod(parcel.id, start, end, cur?.symbol ?? "CKB", amount);
         toast({ tone: "success", title: "Payout period started", text: `${amount} ${cur?.symbol ?? "CKB"} locked in a Fiber hold invoice.` });
-        props.onOpenPeriod(p.id);
+        props.onJobStarted?.(periodToJob(p, parcel.name));
+        props.onOpenPeriod(p.id, p);
       } else {
         const an = await api.runAnalysis(parcel.id, start, end, anchorCheck);
-        toast({ tone: "info", title: "Satellite check queued", text: "Fetching satellite imagery. This takes 1–3 minutes." });
-        props.onOpenAnalysis(an.id);
+        toast({ tone: "info", title: "Satellite check started", text: "Streaming satellite processing progress live." });
+        props.onJobStarted?.(analysisToJob(an, parcel.name));
+        props.onOpenAnalysis(an.id, an);
       }
       setTick((x) => x + 1);
     } catch (e) {
@@ -192,8 +283,9 @@ export function ParcelPanel(props: {
     setRecheckId(a.id);
     try {
       const fresh = await api.runAnalysis(parcel.id, a.period_start, a.period_end, false);
-      toast({ tone: "info", title: "Re-analysis queued", text: `${range(a.period_start, a.period_end)}` });
-      props.onOpenAnalysis(fresh.id);
+      toast({ tone: "info", title: "Re-analysis started", text: `${range(a.period_start, a.period_end)}` });
+      props.onJobStarted?.(analysisToJob(fresh, parcel.name));
+      props.onOpenAnalysis(fresh.id, fresh);
     } catch (e) {
       toast({ tone: "danger", title: "Re-analysis failed", text: (e as Error).message });
     } finally {
@@ -227,6 +319,52 @@ export function ParcelPanel(props: {
 
       {tab === "overview" && (
         <>
+          {(() => {
+            const liveForParcel: { job: JobProgress; onOpen: () => void }[] = [];
+            const seen = new Set<string>();
+            for (const j of props.activeJobs ?? []) {
+              if (j.parcel_id !== parcel.id || (j.state !== "running" && j.state !== "queued")) continue;
+              seen.add(j.id);
+              if (j.analysis_id) seen.add(j.analysis_id);
+              if (j.period_id) seen.add(j.period_id);
+              liveForParcel.push({
+                job: j,
+                onOpen: () => (j.kind === "period" && j.period_id ? props.onOpenPeriod(j.period_id) : props.onOpenAnalysis(j.analysis_id || j.id)),
+              });
+            }
+            for (const p of list) {
+              if (!isBusyPeriod(p.state) || seen.has(p.id)) continue;
+              seen.add(p.id);
+              liveForParcel.push({ job: periodToJob(p, parcel.name), onOpen: () => props.onOpenPeriod(p.id, p) });
+            }
+            for (const a of aList) {
+              if (!isBusyAnalysis(a) || seen.has(a.id)) continue;
+              seen.add(a.id);
+              liveForParcel.push({ job: analysisToJob(a, parcel.name), onOpen: () => props.onOpenAnalysis(a.id, a) });
+            }
+            if (!liveForParcel.length) return null;
+            return (
+              <div className="stack-sm">
+                {liveForParcel.map(({ job, onOpen }) => (
+                  <button key={job.id} type="button" className="live-banner" onClick={onOpen}>
+                    <div className="live-banner__top">
+                      <span className="row gap">
+                        <span className="live-spin" />
+                        <b>{job.kind === "period" ? "Payout running" : "Satellite check running"}</b>
+                      </span>
+                      <Badge tone="info" dot pulse>{job.pct}%</Badge>
+                    </div>
+                    <div className="live-banner__meta">{range(job.period_start, job.period_end)} · click to watch live →</div>
+                    <div className="live-bar live-bar--sm">
+                      <span style={{ width: `${Math.max(4, Math.min(100, job.pct))}%` }} />
+                    </div>
+                    <div className="live-banner__msg">{job.message}</div>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+
           <Timeline periods={recent ?? []} onOpen={props.onOpenPeriod} />
 
           <Card title="Run payout or forest check" icon="zap"
@@ -319,7 +457,9 @@ export function ParcelPanel(props: {
                 <span className="rowitem__main">
                   <span className="rowitem__title">{range(a.period_start, a.period_end)}</span>
                   <span className="rowitem__meta">
-                    Checked <Timestamp value={a.updated_at} year={false} /> · {a.anchor_tx ? "Anchored on CKB" : "Not anchored"}
+                    {isBusyAnalysis(a) && a.progress
+                      ? `${a.progress.pct}% · ${a.progress.message}`
+                      : <>Checked <Timestamp value={a.updated_at} year={false} /> · {a.anchor_tx ? "Anchored on CKB" : "Not anchored"}</>}
                   </span>
                 </span>
                 <ResultBadge result={a.result} job={a.job} />
@@ -494,17 +634,29 @@ const STEPS: { state: PeriodState; label: string; sub: string; icon: IconName }[
 ];
 const ORDER: PeriodState[] = ["created", "awaiting_invoice", "invoice_created", "funds_held", "analyzing", "analyzed", "anchored", "released", "withheld", "settled", "refunded"];
 
-export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; onOpenAnalysis: (id: string) => void; onAnalysis: (a: Analysis | null) => void }) {
+export function PeriodDetail({ id, initial, parcelName, onOpenAnalysis, onAnalysis, onJobUpdate }: {
+  id: string;
+  initial?: Period;
+  parcelName?: string;
+  onOpenAnalysis: (id: string, initial?: Analysis) => void;
+  onAnalysis: (a: Analysis | null) => void;
+  onJobUpdate?: (j: JobProgress) => void;
+}) {
   const toast = useToast();
-  const [p, setP] = useState<Period | null>(null);
+  const [p, setP] = useState<Period | null>(initial ?? null);
   const [err, setErr] = useState("");
   const [tick, setTick] = useState(0);
   const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
     let alive = true;
-    api.period(id).then((x) => { if (alive) { setP(x); onAnalysis(x.analysis?.job === "done" ? x.analysis : null); } })
-      .catch((e) => alive && setErr(e.message));
+    api.period(id).then((x) => {
+      if (alive) {
+        setP(x);
+        onAnalysis(x.analysis?.job === "done" ? x.analysis : null);
+        onJobUpdate?.(periodToJob(x, parcelName));
+      }
+    }).catch((e) => alive && setErr(e.message));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, tick]);
@@ -527,8 +679,9 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
     setRechecking(true);
     try {
       const fresh = await api.runAnalysis(p.parcel_id, p.period_start, p.period_end, false);
-      toast({ tone: "info", title: "Re-analysis queued", text: `${range(p.period_start, p.period_end)}` });
-      onOpenAnalysis(fresh.id);
+      toast({ tone: "info", title: "Re-analysis started", text: `${range(p.period_start, p.period_end)}` });
+      onJobUpdate?.(analysisToJob(fresh, parcelName));
+      onOpenAnalysis(fresh.id, fresh);
     } catch (e) {
       toast({ tone: "danger", title: "Re-analysis failed", text: (e as Error).message });
     } finally {
@@ -573,8 +726,8 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
 
       {p.error && <Alert tone="danger" title="Period failed">{p.error}</Alert>}
 
-      {isBusyPeriod(p.state) && (p.progress || a?.progress) && (
-        <LivePipeline progress={(p.progress ?? a?.progress)!} />
+      {isBusyPeriod(p.state) && (
+        <LivePipeline progress={p.progress ?? a?.progress ?? periodToJob(p, parcelName)} estimated={!p.progress && !a?.progress} />
       )}
 
       {a && a.job === "done" && (
@@ -625,21 +778,24 @@ export function PeriodDetail({ id, onOpenAnalysis, onAnalysis }: { id: string; o
 
 // ---------------------------------------------------------------- analysis detail + verify
 
-export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
+export function AnalysisDetail({ id, initial, parcelName, onAnalysis, onOpenAnalysis, onJobUpdate, layers }: {
   id: string;
+  initial?: Analysis;
+  parcelName?: string;
   onAnalysis: (a: Analysis | null) => void;
-  onOpenAnalysis: (id: string) => void;
+  onOpenAnalysis: (id: string, initial?: Analysis) => void;
+  onJobUpdate?: (j: JobProgress) => void;
   layers: Layers;
 }) {
   const toast = useToast();
-  const [a, setA] = useState<Analysis | null>(null);
+  const [a, setA] = useState<Analysis | null>(initial ?? null);
   const [err, setErr] = useState("");
   const [tick, setTick] = useState(0);
   const [anchoring, setAnchoring] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
-  const [reStart, setReStart] = useState("");
-  const [reEnd, setReEnd] = useState("");
+  const [reStart, setReStart] = useState(initial?.period_start ?? "");
+  const [reEnd, setReEnd] = useState(initial?.period_end ?? "");
   const [reAnchor, setReAnchor] = useState(false);
 
   useEffect(() => {
@@ -650,6 +806,7 @@ export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
         setReStart((prev) => prev || x.period_start);
         setReEnd((prev) => prev || x.period_end);
         onAnalysis(x.job === "done" ? x : null);
+        onJobUpdate?.(analysisToJob(x, parcelName));
       }
     }).catch((e) => alive && setErr(e.message));
     return () => { alive = false; };
@@ -678,8 +835,9 @@ export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
     setRerunning(true);
     try {
       const fresh = await api.runAnalysis(a.parcel_id, s, e, anchor);
-      toast({ tone: "info", title: "Re-analysis queued", text: `${range(s, e)} · fetching fresh satellite imagery.` });
-      onOpenAnalysis(fresh.id);
+      toast({ tone: "info", title: "Re-analysis started", text: `${range(s, e)} · fetching fresh satellite imagery.` });
+      onJobUpdate?.(analysisToJob(fresh, parcelName));
+      onOpenAnalysis(fresh.id, fresh);
     } catch (ex) {
       toast({ tone: "danger", title: "Re-analysis failed", text: (ex as Error).message });
     } finally {
@@ -697,9 +855,7 @@ export function AnalysisDetail({ id, onAnalysis, onOpenAnalysis, layers }: {
       </Head>
       {a.error && <Alert tone="danger" title={a.job === "done" ? "Anchor failed" : "Check failed"}>{a.error}</Alert>}
       {isBusyAnalysis(a) && (
-        a.progress
-          ? <LivePipeline progress={a.progress} />
-          : <Alert tone="info" title="Checking satellite imagery">Fetching Sentinel-2 optical and Sentinel-1 radar imagery from Planetary Computer. This page updates automatically.</Alert>
+        <LivePipeline progress={a.progress ?? analysisToJob(a, parcelName)} estimated={!a.progress} />
       )}
       {!isBusyAnalysis(a) && a.progress && a.progress.steps.length > 0 && (
         <Disclosure title="Processing log" count={a.progress.steps.length}>
@@ -912,7 +1068,7 @@ function fmtElapsed(sec: number) {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
-export function LivePipeline({ progress }: { progress: JobProgress }) {
+export function LivePipeline({ progress, estimated = false }: { progress: JobProgress; estimated?: boolean }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (progress.state !== "running" && progress.state !== "queued") return;
@@ -930,17 +1086,17 @@ export function LivePipeline({ progress }: { progress: JobProgress }) {
   return (
     <Card title={progress.state === "queued" ? "Queued for analysis" : "Live processing"} icon="satellite" tone="accent"
       subtitle={`${fmtElapsed(elapsed)} elapsed · updates live`}
-      actions={<Badge tone="info" dot pulse>{progress.pct}%</Badge>}>
-      <div className="live-bar" role="progressbar" aria-valuenow={progress.pct} aria-valuemin={0} aria-valuemax={100}>
-        <span style={{ width: `${Math.max(3, Math.min(100, progress.pct))}%` }} />
+      actions={<Badge tone="info" dot pulse>{estimated ? (progress.state === "queued" ? "Queued" : "Running") : `${progress.pct}%`}</Badge>}>
+      <div className={`live-bar ${estimated ? "is-indet" : ""}`} role="progressbar" aria-valuenow={estimated ? undefined : progress.pct} aria-valuemin={0} aria-valuemax={100}>
+        <span style={estimated ? undefined : { width: `${Math.max(3, Math.min(100, progress.pct))}%` }} />
       </div>
       <div className="live-msg">{progress.message || "Preparing satellite query..."}</div>
       <ol className="live-stages">
         {SAT_STAGES.map((st) => {
           const i = STAGE_ORDER.indexOf(st.id);
           const skipped = st.id === "s1_radar" && radarSkipped;
-          const done = !skipped && curIdx > i;
-          const active = !skipped && curIdx === i;
+          const done = !estimated && !skipped && curIdx > i;
+          const active = !skipped && (estimated ? (progress.state === "running" && st.id === "s2_period") : curIdx === i);
           return (
             <li key={st.id} className={skipped ? "is-skip" : done ? "is-done" : active ? "is-active" : ""}>
               <span className="live-stages__dot">

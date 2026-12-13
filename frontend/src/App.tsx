@@ -5,8 +5,8 @@ import ManageSites from "./ManageSites";
 import Notice, { NOTICE_KEY } from "./Notice";
 import StatsPage from "./Stats";
 import MapTimeline from "./MapTimeline";
-import { Analysis, Geometry, JobProgress, Parcel, Status, api, parcelLabel } from "./api";
-import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail, resultTone } from "./Panels";
+import { Analysis, Geometry, JobProgress, Parcel, Period, Status, api, parcelLabel } from "./api";
+import { AnalysisDetail, NetworkPanel, ParcelPanel, PeriodDetail, analysisToJob, periodToJob, resultTone } from "./Panels";
 import {
   Badge, Button, Icon, IconButton, Logo, Pagination, StatusDot, fmtDate, useDismissToast, useToast,
 } from "./ui";
@@ -17,17 +17,20 @@ type View =
   | { kind: "intro" }
   | { kind: "network" }
   | { kind: "parcel"; id: string }
-  | { kind: "analysis"; id: string; parcelId: string }
-  | { kind: "period"; id: string; parcelId: string };
+  | { kind: "analysis"; id: string; parcelId: string; initial?: Analysis }
+  | { kind: "period"; id: string; parcelId: string; initial?: Period };
 
 const fmtArea = (ha: number) => `${Math.round(ha).toLocaleString("en-US")} ha`;
 
 export default function App() {
   const [parcels, setParcels] = useState<Parcel[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
-  const [jobs, setJobs] = useState<JobProgress[]>([]);
+  const [serverJobs, setServerJobs] = useState<JobProgress[]>([]);
+  const [localJobs, setLocalJobs] = useState<Record<string, JobProgress>>({});
+  const [jobsTick, setJobsTick] = useState(0);
   const [jobsOpen, setJobsOpen] = useState(false);
   const jobsWrapRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const [apiDown, setApiDown] = useState(false);
   const [view, setView] = useState<View>({ kind: "intro" });
   const hashPage = (): "map" | "manage" | "impact" => (location.hash === "#impact" ? "impact" : location.hash === "#manage" ? "manage" : "map");
@@ -91,15 +94,57 @@ export default function App() {
     const t = setInterval(load, 20000);
     return () => clearInterval(t);
   }, []);
+  const trackJob = useCallback((j: JobProgress) => {
+    setLocalJobs((prev) => ({ ...prev, [j.id]: j }));
+    if (j.state === "queued" || j.state === "running") {
+      setJobsTick((n) => n + 1);
+    }
+  }, []);
+  const jobs = useMemo(() => {
+    const byId = new Map<string, JobProgress>();
+    for (const j of serverJobs) byId.set(j.id, j);
+    for (const j of Object.values(localJobs)) {
+      if (!byId.has(j.id)) byId.set(j.id, j);
+    }
+    const rank: Record<string, number> = { running: 0, queued: 1, done: 2, failed: 3 };
+    return [...byId.values()].sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || b.updated_at.localeCompare(a.updated_at));
+  }, [serverJobs, localJobs]);
   const activeJobs = useMemo(() => jobs.filter((j) => j.state === "running" || j.state === "queued"), [jobs]);
   const hasActiveJobs = activeJobs.length > 0;
+  const busyParcelIds = useMemo(() => new Set(activeJobs.map((j) => j.parcel_id)), [activeJobs]);
   useEffect(() => {
     let alive = true;
-    const load = () => api.jobs().then((list) => { if (alive) setJobs(list); }).catch(() => { /* optional on older API */ });
+    const load = () => api.jobs().then((list) => { if (alive) setServerJobs(list); }).catch(() => { /* optional on older API */ });
     load();
     const t = setInterval(load, hasActiveJobs || jobsOpen ? 2500 : 12000);
     return () => { alive = false; clearInterval(t); };
-  }, [hasActiveJobs, jobsOpen]);
+  }, [hasActiveJobs, jobsOpen, jobsTick]);
+  // Fallback background poll for locally started jobs when connected to an API server without /api/jobs.
+  const localActiveKey = useMemo(
+    () => Object.values(localJobs)
+      .filter((j) => (j.state === "queued" || j.state === "running") && !serverJobs.some((s) => s.id === j.id))
+      .map((j) => `${j.kind}:${j.id}`)
+      .join(","),
+    [localJobs, serverJobs],
+  );
+  useEffect(() => {
+    if (!localActiveKey) return;
+    let alive = true;
+    const poll = () => {
+      for (const entry of localActiveKey.split(",")) {
+        const [kind, id] = entry.split(":");
+        const pName = localJobs[id]?.parcel_name ?? "";
+        if (kind === "period") {
+          api.period(id).then((p) => alive && setLocalJobs((prev) => ({ ...prev, [id]: periodToJob(p, pName) }))).catch(() => {});
+        } else {
+          api.analysis(id).then((a) => alive && setLocalJobs((prev) => ({ ...prev, [id]: analysisToJob(a, pName) }))).catch(() => {});
+        }
+      }
+    };
+    const t = setInterval(poll, 3000);
+    return () => { alive = false; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localActiveKey]);
   useEffect(() => {
     if (!jobsOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -140,7 +185,14 @@ export default function App() {
   const selected = parcels.find((p) => p.id === selectedId) ?? null;
 
   // Overlays: the timeline drives them on a parcel view, the evidence views on analysis/period; nothing elsewhere.
-  useEffect(() => { if (view.kind === "intro" || view.kind === "network") setOverlayAnalysis(null); }, [view]);
+  useEffect(() => {
+    if (view.kind === "intro" || view.kind === "network") setOverlayAnalysis(null);
+    if (panelRef.current) {
+      panelRef.current.scrollTop = 0;
+      const body = panelRef.current.querySelector(".panel-body");
+      if (body) body.scrollTop = 0;
+    }
+  }, [view]);
   const onResult = useCallback((id: string, r: string) => setResults((x) => (x[id] === r ? x : { ...x, [id]: r })), []);
 
   const presets = useMemo(() => parcels.filter((p) => p.kind === "preset"), [parcels]);
@@ -357,7 +409,7 @@ export default function App() {
         <section className="side__section">
           <div className="side__title"><span>Reference sites</span><span className="count">{presets.length}</span></div>
           <ul className="plist">
-            {presets.map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
+            {presets.map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} busy={busyParcelIds.has(p.id)} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
           </ul>
         </section>
 
@@ -368,7 +420,7 @@ export default function App() {
             {drawing ? "Cancel drawing" : "Draw or import site"}
           </Button>
           <ul className="plist">
-            {mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE).map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
+            {mine.slice(minePage * MINE_PAGE, (minePage + 1) * MINE_PAGE).map((p) => <ParcelItem key={p.id} p={p} active={p.id === selectedId} busy={busyParcelIds.has(p.id)} result={results[p.id]} onClick={() => go({ kind: "parcel", id: p.id })} />)}
           </ul>
           <Pagination page={minePage} pageSize={MINE_PAGE} total={mine.length} onChange={setMinePage} />
         </section>
@@ -452,7 +504,7 @@ export default function App() {
         )}
       </main>
 
-      <section className="panel">
+      <section className="panel" ref={panelRef}>
         <div className="sheet-grip" onClick={cycleSheet} onTouchStart={onSheetTouchStart} onTouchEnd={onSheetTouchEnd}
           role="button" tabIndex={0} aria-label={sheet === "peek" ? "Expand details" : "Adjust panel height"}
           onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), cycleSheet())}>
@@ -474,20 +526,24 @@ export default function App() {
           <ParcelPanel
             key={selected.id}
             parcel={selected}
+            activeJobs={jobs}
             onResult={onResult}
+            onJobStarted={trackJob}
             assets={status?.assets}
-            onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: selected.id })}
-            onOpenPeriod={(id) => go({ kind: "period", id, parcelId: selected.id })}
+            onOpenAnalysis={(id, initial) => go({ kind: "analysis", id, parcelId: selected.id, initial })}
+            onOpenPeriod={(id, initial) => go({ kind: "period", id, parcelId: selected.id, initial })}
           />
         )}
         {view.kind === "analysis" && (
-          <AnalysisDetail key={view.id} id={view.id} onAnalysis={setOverlayAnalysis}
-            onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: view.parcelId })}
+          <AnalysisDetail key={view.id} id={view.id} initial={view.initial} parcelName={selected?.name}
+            onAnalysis={setOverlayAnalysis} onJobUpdate={trackJob}
+            onOpenAnalysis={(id, initial) => go({ kind: "analysis", id, parcelId: view.parcelId, initial })}
             layers={{ ...layers, set: (k, v) => setLayers((l) => ({ ...l, [k]: v })) }} />
         )}
         {view.kind === "period" && (
-          <PeriodDetail key={view.id} id={view.id} onAnalysis={setOverlayAnalysis}
-            onOpenAnalysis={(id) => go({ kind: "analysis", id, parcelId: view.parcelId })} />
+          <PeriodDetail key={view.id} id={view.id} initial={view.initial} parcelName={selected?.name}
+            onAnalysis={setOverlayAnalysis} onJobUpdate={trackJob}
+            onOpenAnalysis={(id, initial) => go({ kind: "analysis", id, parcelId: view.parcelId, initial })} />
         )}
       </section>
       {page === "manage" && (
@@ -515,15 +571,15 @@ export default function App() {
   );
 }
 
-function ParcelItem({ p, active, result, onClick }: { p: Parcel; active: boolean; result?: string; onClick: () => void }) {
+function ParcelItem({ p, active, busy, result, onClick }: { p: Parcel; active: boolean; busy?: boolean; result?: string; onClick: () => void }) {
   const l = parcelLabel(p.name);
   return (
     <li>
       <button className={`pitem ${active ? "is-active" : ""}`} onClick={onClick} aria-current={active || undefined}>
-        <StatusDot tone={result ? resultTone(result) : p.kind === "preset" ? "info" : "warning"} />
+        <StatusDot tone={busy ? "info" : result ? resultTone(result) : p.kind === "preset" ? "info" : "warning"} pulse={busy} />
         <span className="pitem__text">
           <span className="pitem__name">{l.title}</span>
-          <span className="pitem__meta">{[l.country, fmtArea(p.area_ha), l.role].filter(Boolean).join(" · ")}</span>
+          <span className="pitem__meta">{busy ? "Analyzing satellite imagery…" : [l.country, fmtArea(p.area_ha), l.role].filter(Boolean).join(" · ")}</span>
         </span>
         <Icon name="chevronRight" size={15} className="pitem__chev" />
       </button>
