@@ -33,23 +33,23 @@ const STYLE: maplibregl.StyleSpecification = {
   sources: {
     imagery: {
       type: "raster",
-      tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+      tiles: ["https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
       tileSize: 256,
       maxzoom: 18,
       attribution: "Imagery © Esri, Maxar, Earthstar Geographics",
     },
     darkbase: {
       type: "raster",
-      tiles: ["https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png", "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"],
+      tiles: ["https://services.arcgisonline.com/arcgis/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
       tileSize: 256,
-      maxzoom: 19,
-      attribution: "© OpenStreetMap · © CARTO",
+      maxzoom: 16,
+      attribution: "© Esri, HERE, Garmin, OpenStreetMap",
     },
     labels: {
       type: "raster",
-      tiles: ["https://a.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}@2x.png", "https://b.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}@2x.png"],
+      tiles: ["https://services.arcgisonline.com/arcgis/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"],
       tileSize: 256,
-      maxzoom: 19,
+      maxzoom: 18,
     },
   },
   layers: [
@@ -149,7 +149,7 @@ export default function MapView(p: Props) {
   const cb = useRef(p);
   cb.current = p;
 
-  const [basemap, setBasemap] = useState<Basemap>("hybrid");
+  const [basemap, setBasemap] = useState<Basemap>("satellite");
   const [bmOpen, setBmOpen] = useState(false);
 
   function updatePreview(pt: LngLat | null) {
@@ -250,7 +250,7 @@ export default function MapView(p: Props) {
         id: "parcel-line", type: "line", source: "parcels",
         paint: { "line-color": ["get", "color"], "line-width": ["case", ["get", "selected"], 2.6, 1.7] },
       });
-      m.addLayer({ id: "labels", type: "raster", source: "labels", layout: { visibility: "visible" }, paint: { "raster-opacity": 0.9 } });
+      m.addLayer({ id: "labels", type: "raster", source: "labels", layout: { visibility: "none" }, paint: { "raster-opacity": 0.9 } });
 
       // Live drawing layers
       m.addLayer({ id: "draft-preview-fill", type: "fill", source: "draft-preview", filter: ["==", "$type", "Polygon"], paint: { "fill-color": "#3ee6a3", "fill-opacity": 0.14 } });

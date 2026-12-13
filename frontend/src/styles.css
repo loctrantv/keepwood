@@ -584,9 +584,9 @@ p { margin: 0; }
 .mt--empty { flex-direction: row; gap: 8px; align-items: center; justify-content: center; font-size: 12.5px; color: var(--text-2); width: auto; padding: 10px 16px; }
 .mt:focus-within { border-color: rgba(62, 230, 163, .38); }
 
-.mt__top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.mt__left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 260px; }
-.mt__right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mt__top { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: nowrap; }
+.mt__left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 0; }
+.mt__right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: nowrap; }
 
 .mt__transport {
   display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
@@ -609,25 +609,28 @@ p { margin: 0; }
 .mt__tri { width: 0; height: 0; margin-left: 2px; border-left: 8px solid var(--text); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
 .mt__pause { width: 8px; height: 10px; border-left: 2.5px solid var(--accent); border-right: 2.5px solid var(--accent); }
 
-.mt__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.mt__headrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mt__date { font-size: 14.5px; font-weight: 650; letter-spacing: -0.01em; color: var(--text); white-space: nowrap; }
+.mt__info { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.mt__headrow { display: flex; align-items: center; gap: 7px; height: 20px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+.mt__date { font-size: 14px; font-weight: 650; letter-spacing: -0.01em; color: var(--text); white-space: nowrap; flex-shrink: 0; }
 .mt__idx {
   font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); padding: 1px 6px; border-radius: 5px;
-  background: rgba(255, 255, 255, .05); border: 1px solid rgba(148, 163, 184, .16); font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, .05); border: 1px solid rgba(148, 163, 184, .16); font-variant-numeric: tabular-nums; flex-shrink: 0;
+}
+.mt__range {
+  font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mt__subrow {
+  display: flex; align-items: center; gap: 7px; height: 22px; flex-wrap: nowrap; min-width: 0; overflow: hidden;
 }
 .mt__pill {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--text);
-  padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--c) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--c) 38%, transparent); white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px; height: 21px; font-size: 11px; font-weight: 600; color: var(--text);
+  padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--c) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c) 38%, transparent); white-space: nowrap; flex-shrink: 0;
 }
 .mt__pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); flex-shrink: 0; }
 .mt__pill em { font-style: normal; color: var(--text-2); font-weight: 500; }
-.mt__subrow {
-  display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-3);
-  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.mt__note { overflow: hidden; text-overflow: ellipsis; }
+.mt__note { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* horizontal layer pills + opacity slider */
 .mt__layers { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 9px; background: rgba(255, 255, 255, .03); border: 1px solid rgba(148, 163, 184, .14); }
@@ -683,6 +686,7 @@ p { margin: 0; }
   .drawhud { width: calc(100% - 76px); left: 12px; transform: none; }
   @keyframes hud-in { from { opacity: 0; transform: translateY(-8px); } }
   .mt { bottom: 42px; padding: 10px 12px 8px; }
+  .mt__top { flex-wrap: wrap; }
 }
 
 /* the selected parcel already has the side panel: keep its marker as a pin so it does not cover the evidence layers */

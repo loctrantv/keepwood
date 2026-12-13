@@ -116,15 +116,15 @@ export default function MapTimeline({ parcelId, layers, opacity, onOpacityChange
                 {monthTitle}
               </span>
               <span className="mt__idx">{String(idx + 1).padStart(2, "0")}/{String(items.length).padStart(2, "0")}</span>
+              {cur && <span className="mt__range">{fmtDate(cur.period_start)} → {fmtDate(cur.period_end)}</span>}
+            </div>
+            <div className="mt__subrow">
               {cur && (
                 <span className="mt__pill" style={{ ["--c" as string]: TONE[cur.result] ?? "#94a3b8" }}>
                   <i />{RESULT_LABEL[cur.result] ?? humanize(cur.result)}
                   {lossHa != null && lossHa > 0 && <em>· {lossHa} ha</em>}
                 </span>
               )}
-            </div>
-            <div className="mt__subrow">
-              {cur && <span>{fmtDate(cur.period_start)} → {fmtDate(cur.period_end)}</span>}
               {note && <span className="mt__note" title={note}>· {note}</span>}
             </div>
           </div>
