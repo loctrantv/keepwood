@@ -604,6 +604,12 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
               : <Stat label="Forest loss" value={fmtHa(s2.loss_ha)} tone={bad ? "danger" : "success"} sub={`largest patch ${fmtHa(s2.largest_patch_ha ?? 0)}`} />}
             <Stat label="Median NDVI" value={s2.median_ndvi?.toFixed(2) ?? "–"} sub={`baseline ${s2.baseline_median_ndvi?.toFixed(2) ?? "–"}`} />
           </div>
+          {(b?.prior_loss?.reverted ?? []).length > 0 && (
+            <Alert tone="info" title="Earlier flag reverted">
+              {b!.prior_loss!.reverted!.map((r) => `${fmtHa(r.ha)} flagged in ${r.period.replace("/", " – ")}`).join("; ")} returned to baseline NDVI.
+              Trees cannot regrow a closed canopy in months, so that flag was most likely a false alarm (leaf-off, drought or haze).
+            </Alert>
+          )}
           <Card title="Map layers" icon="layers">
             <div className="stack-sm">
               <Switch checked={layers.loss} onChange={(v) => layers.set("loss", v)} label={<span className="row gap"><span className="swatch" /> New forest loss</span>} description="Pixels that crossed the forest-loss thresholds this period" />
@@ -630,7 +636,7 @@ export function AnalysisDetail({ id, onAnalysis, layers }: {
       )}
 
       {b && (
-        <Card title="Satellite sources" icon="satellite" subtitle={`Baseline ${range(b.baseline.start, b.baseline.end)} · same season, previous year`}>
+        <Card title="Satellite sources" icon="satellite" subtitle={(b.baseline.optical_windows?.length ?? 1) > 1 ? `Baseline: same season in ${b.baseline.optical_windows!.map((w) => w[0].slice(0, 4)).join(", ")} (optical), ${b.baseline.start.slice(0, 4)} (radar)` : `Baseline ${range(b.baseline.start, b.baseline.end)} · same season, previous year`}>
           <div className="stack-sm">
             <SceneList title="Sentinel-2 L2A · period" coll="sentinel-2-l2a" items={s2?.period_items ?? []} />
             <SceneList title="Sentinel-2 L2A · baseline" coll="sentinel-2-l2a" items={s2?.baseline_items ?? []} />

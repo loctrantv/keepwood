@@ -45,11 +45,12 @@ Labels in Title Case, as the app shows them. In running text, use the label in t
 | Evidence Bundle | Canonical JSON produced for every check: scenes used, thresholds, per-step numbers, result and reason. | evidence file, report, proof file |
 | Anchor | Write the Evidence Bundle's SHA-256 hash to a CKB testnet transaction (prefix `KWD1`), before any money moves. | write on chain, notarize, timestamp |
 | Verify | Re-hash a bundle in the browser and compare it with the anchor read from a public CKB node. | audit, validate |
-| Baseline | The same dates one year earlier, used as the reference for change. | reference period, before image |
+| Baseline | The reference for change: the same season in the previous 3 years for Sentinel-2, the previous year for Sentinel-1. | reference period, before image |
 | Cloud-free share | Share of the parcel with usable optical pixels after cloud, shadow and haze masking (`clean_share` in the bundle). | clean pixels, clear share |
 | Forest loss | Canopy removal detected as an NDVI drop (optical) or VH backscatter drop (radar) on pixels that were forest in the baseline. | deforestation (reserve for official data such as INPE DETER), tree cover loss |
 | New forest loss | Forest loss in the current payout period, on forest that was still standing. This is what the decision uses. | loss (alone, when the difference matters) |
-| Earlier loss | Forest loss confirmed in earlier payout periods; it stays out of the forest in every later period and regrowth is not counted back (`prior_loss` in the bundle, LOST layer on the map). | lost earlier, prior loss (in prose) |
+| Earlier loss | Forest loss flagged in earlier payout periods (pending or confirmed); it stays out of the forest in every later period and confirmed loss is never counted back (`prior_loss` in the bundle, LOST layer on the map). | lost earlier, prior loss (in prose) |
+| Reverted flag | A flagged pixel that returned to baseline NDVI within 180 days: treated as a false flag (leaf-off, drought, haze) and put back into the forest. | false positive (in UI text) |
 | Loss patch | A connected group of forest-loss pixels; its area decides Needs Review (>= 5 ha). | cluster, blob |
 | Carbon estimate | Illustrative tCO2e figure from IPCC 2006 Tier 1 default factors. Not measured, not a carbon credit. | carbon credit, offset, carbon savings |
 

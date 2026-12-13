@@ -33,13 +33,14 @@ A Fiber hold lasts at most 14 days, so a funder who commits for many months lock
 - For every escrow cell both keys pre-sign a refund transaction to the funder whose input carries an absolute block-number `since` (the block expected at the deadline). The chain rejects it before that block and accepts it after, so the funder can recover unused budget without Keepwood, and cannot pull it back early. (The standard multisig lock only accepts a block-number `since` here; a timestamp `since` fails with script error -23.)
 - Months that fail verification release nothing; their tranche returns to the funder at the deadline.
 
-## Forest check (keepwood-v7)
+## Forest check (keepwood-v8)
 
-- Sentinel-2 L2A median NDVI on a 10 m grid, against the same dates one year earlier. Cloud and shadow masked by SCL with a 3 px buffer, thin haze masked by blue reflectance.
+- Sentinel-2 L2A median NDVI on a 10 m grid, against a baseline of the same season in the previous 3 years, so one dry or wet year does not look like forest loss. The optical rule decides only when at least 60% of the parcel is comparable with that baseline. Cloud and shadow masked by SCL with a 3 px buffer, thin haze masked by blue reflectance.
 - Tiles from the same day count as one observation; a pixel needs 2 cloud-free dates when 2 or more exist, so a single cloudy or flooded scene cannot fake forest loss.
 - Forest-loss pixel: baseline NDVI >= 0.75 and a drop >= 0.20. Needs Review if one loss patch is >= 5 ha or new forest loss is >= 2% of the standing forest.
-- If the Sentinel-2 cloud-free share is under 60%: Sentinel-1 RTC, per-pixel VH drop >= 3 dB, same patch rule. Radar is compared only inside known forest: the baseline Sentinel-2 forest, or if the baseline was cloudy, the forest seen in the previous 365 days.
-- Earlier loss (v7): pixels confirmed lost in earlier payout periods (a refunded period, or detected in two periods at most 100 days apart) stay out of the forest in every later period. One clearing causes one refund, and greening after it (pasture, crops) is never counted back as forest. Each Evidence Bundle lists the earlier periods used and a hash of that mask; the map shows it as the LOST layer.
+- Otherwise: Sentinel-1 RTC against the previous year, per-pixel VH drop >= 3 dB, same patch rule. Radar is compared only inside known forest: the baseline Sentinel-2 forest, or if the baseline was cloudy, the forest seen in the previous 365 days.
+- Earlier loss: flagged pixels stay out of the forest in later payout periods, so one clearing causes one refund. Optical flags are pending first: they are confirmed when the pixel is still low in 2 later observations (or after 180 days), and reverted as a false flag if the pixel returns to baseline NDVI within 180 days, because trees cannot regrow a closed canopy in months. Radar flags are confirmed at once. Confirmed loss is never counted back as forest (greening after a clearing is pasture or crops). Each Evidence Bundle lists the earlier periods used, reverted flags and a hash of the mask; the map shows it as the LOST layer.
+- Tested and rejected: using radar to confirm optical loss. On the Altamira clearing VH fell by only 0.3–1.1 dB (felled trees stay on the ground for weeks), too close to seasonal change in intact forest, so it would have paid for a real clearing.
 - Landsat 2015 as long-term history. Carbon estimate: 708.3 tCO2e/ha (IPCC 2006 Tier 1, tropical rain forest).
 
 Calibration notes and control parcels: [docs/CONTROL_PARCELS.md](docs/CONTROL_PARCELS.md). Terms used across the project: [docs/GLOSSARY.md](docs/GLOSSARY.md).
@@ -122,7 +123,7 @@ Server setup with systemd, the LAN proxy and Cloudflare: [docs/DEPLOY.md](docs/D
 ## Next
 
 1. Stablecoin (xUDT) escrow and funder signing from a browser wallet (JoyID via CCC).
-2. Method changes from the practitioner review: a mangrove-specific index, a tide filter, and optical decisions only when the baseline is also cloud-free enough.
+2. Method changes from the practitioner review: a mangrove-specific index, a tide filter, and composites over 2–3 months in the wet season.
 3. Steward wallets without a full node: a hosted Fiber LSP (v0.11) for stewards on a phone.
 4. Independent review of the forest method and field checks.
 

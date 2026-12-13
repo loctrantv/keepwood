@@ -53,13 +53,51 @@ Khu `tapajos-intact` (ô vuông trong FLONA Tapajós) dùng để hiệu chỉnh
 
 Kết quả chỉ để tham khảo, chưa được xác thực bằng dữ liệu thực địa tại khu vực khảo sát.
 
+## Thay đổi trong `keepwood-v8` (12/12/2026)
+
+Câu hỏi xuất phát: một chỗ bị báo mất rừng mà kỳ sau đã xanh lại thì sao? Cây lâu năm không thể mọc lại tán kín sau một tháng, nên đó gần như chắc chắn là báo nhầm.
+
+Kiểm trên dữ liệu thật (trung vị NDVI của các pixel bị báo):
+
+| Khu | Baseline | T9 | T10 (bị báo) | T11 | 1–10/12 |
+|---|---|---|---|---|---|
+| Leuweung (v6 báo 58,9 ha) | 0,83 | 0,69 | 0,59 | 0,60 | 0,82 |
+
+| Khu | Baseline | T6 (bị báo) | T7 | T8 | T10 |
+|---|---|---|---|---|---|
+| Altamira (chặt thật, 18,9 ha) | 0,88 | 0,62 | 0,64 | 0,63 | 0,33 |
+
+Leuweung thấp suốt cuối mùa khô rồi về đúng mức baseline khi vào mùa mưa: rụng lá hoặc khô hạn, so với một năm gốc ẩm hơn. Altamira thấp liên tục: chặt thật.
+
+v8 thay đổi:
+- Baseline quang học = trung vị cùng mùa của 3 năm trước (`BASELINE_YEARS`), lấy ảnh lần lượt từ từng năm. Leuweung tháng 10: baseline 1 năm báo 58,92 ha, baseline 3 năm báo 0 ha. Altamira tháng 6 vẫn bị báo (11,9 ha khi thử, 16,6 ha khi chạy thật).
+- Luật quang học chỉ quyết định khi ít nhất 60% khu so được với baseline (`compared_share`), không chỉ 60% ảnh kỳ này sạch. Altamira tháng 10: baseline 3 năm so được 62% (baseline 1 năm chỉ 9–13%).
+- Lịch sử mất rừng: pixel bị báo bằng quang học ở trạng thái chờ. Xác nhận khi 2 lần quan sát sau vẫn chưa phục hồi (hoặc sau 180 ngày). Xếp lại là báo nhầm nếu trong 180 ngày quay về trong khoảng 0,10 NDVI so với baseline. Radar chỉ xác nhận ngay khi chính nó dẫn tới Needs Review. Mất rừng đã xác nhận không bao giờ được tính lại.
+- Đã thử và bỏ: dùng radar để xác nhận mất rừng quang học. Thay đổi VH trên các mảng chặt ở Altamira: tháng 6 từ −0,33 đến +0,25 dB, tháng 8–9 khoảng −1,1 dB; rừng nguyên vẹn cùng tháng −0,2 đến −0,6 dB. Cây đổ còn nằm tại chỗ nên VH chưa giảm; dùng radar làm điều kiện sẽ trả tiền cho tháng 6 ở Altamira.
+
+Kết quả chạy lại (Altamira, Leuweung, Cần Giờ; U Minh giữ nguyên vì gắn với budget escrow):
+
+| Khu | v7 | v8 |
+|---|---|---|
+| Altamira | Trả T1–T5, T11, T12; hoàn T6–T10 (T10: 6,88 ha rải rác, baseline nhiều mây) | Trả T1–T5, T11, T12; hoàn T6–T10. T10: 43,42 ha mất mới, mảng 7,72 ha, baseline so được 62% |
+| Leuweung | (v6) hoàn T10, 58,92 ha | Trả cả 12 tháng. Đốm radar tháng 1–2 (5,68 ha, 2,59 ha) được xếp lại là báo nhầm ở tháng 4 |
+| Cần Giờ | Trả cả 12 tháng | Trả cả 12 tháng |
+
+Altamira chi tiết (ha mất mới / mảng lớn nhất): T6 16,64 / 7,16; T7 44,81 / 12,35; T8 101,0 / 34,48; T9 256,25 / 218,84; T10 43,42 / 7,72. Đến tháng 12: 461 ha bị loại khỏi phần rừng (75 ha đã xác nhận, 386 ha đang chờ vì các tháng 11–12 nhiều mây chưa có lần quan sát thứ hai).
+
+Toàn hệ thống: 48 kỳ, 43 trả, 5 hoàn vì mất rừng, 0 lỗi. Quang học quyết định 24 kỳ, radar 24 kỳ.
+
+Còn yếu:
+- Kỳ bị radar quyết định không ghi nhận "chưa phục hồi" cho pixel đang chờ (mặt nạ radar loại phần đã báo), nên mùa mưa xác nhận chậm.
+- Các kỳ trả cho node của steward được xử lý theo thứ tự ngược; một kỳ chạy trước các kỳ trước nó chỉ thấy lịch sử đang có lúc đó.
+
 ## Thay đổi trong `keepwood-v7` (12/12/2026)
 
 v7 giữ nguyên mọi ngưỡng của v6, thêm bộ nhớ mất rừng theo từng khu (`worker/app/loss_history.py`):
 - Mỗi kỳ lưu mặt nạ mất rừng mới của kỳ đó (`data/loss/<khu>-<hash ranh giới>/`).
 - Pixel được xác nhận mất khi kỳ đó bị `needs_review` (đã hoàn tiền), hoặc khi bị phát hiện ở 2 kỳ cách nhau tối đa 100 ngày (`CONFIRM_GAP_DAYS`).
 - Pixel đã mất bị loại khỏi rừng gốc và khỏi mặt nạ radar ở mọi kỳ sau. Cỏ, cây vụ mọc xanh lại không được tính là rừng.
-- Phần đã mất được dựng lại từ các kỳ kết thúc trước ngày bắt đầu kỳ đang xét, nên thứ tự chạy không đổi kết quả. Bundle ghi `prior_loss` (ha, các kỳ đã dùng, hash mặt nạ).
+- Phần đã mất được dựng lại từ các kỳ kết thúc trước ngày bắt đầu kỳ đang xét. Bundle ghi `prior_loss` (ha, các kỳ đã dùng, hash mặt nạ).
 
 Altamira chạy lại toàn năm 2026 (889 ha):
 
@@ -122,6 +160,7 @@ Mỗi kỳ được so với cùng khoảng ngày năm trước, trên lưới 1
 | v5 | Ngưỡng mảng 5 ha | Tapajós tháng 1 được trả. Altamira tháng 6 (mảng 8 ha) vẫn bị cờ |
 | v6 | Gộp tile cùng ngày, mỗi pixel cần 2 ngày sạch, radar chỉ so trong vùng rừng đã biết | Cần Giờ tháng 9, 10, 12 hết báo nhầm. Altamira và Xuân Thủy tháng 11 vẫn bị cờ |
 | v7 | Bộ nhớ mất rừng: pixel đã mất bị loại khỏi rừng ở các kỳ sau, không tính hồi phục | Altamira: một vụ chặt chỉ hoàn tiền một lần (398 ha thay vì cộng dồn 631 ha); tháng 11 được trả vì không có mất mới |
+| v8 | Baseline 3 năm, cần 60% so được với baseline, pixel bị báo chờ xác nhận và được xếp lại nếu về mức baseline | Leuweung tháng 10 hết báo nhầm (58,9 ha → 0). Altamira tháng 10 có baseline so được, 43,4 ha mất mới |
 
 Các trường hợp dùng để hiệu chỉnh (bảng diện tích theo từng cấu hình nằm trong script calibration):
 - Tapajós: tháng 1, 3, 4, 6/2026, các tháng mùa mưa và mây;

@@ -49,7 +49,7 @@ export interface Bundle {
   aoi_sha256: string;
   aoi_area_ha: number;
   period: { start: string; end: string };
-  baseline: { start: string; end: string };
+  baseline: { start: string; end: string; optical_windows?: [string, string][] };
   stac_api: string;
   thresholds: Record<string, number>;
   sources: {
@@ -79,7 +79,7 @@ export interface Bundle {
     emitted_tco2e: number | null;
     note: string;
   };
-  prior_loss?: { ha: number; periods: string[]; mask_sha256: string | null; rule: string };
+  prior_loss?: { ha: number; confirmed_ha?: number; pending_ha?: number; reverted?: { period: string; ha: number }[]; periods: string[]; mask_sha256: string | null; rule: string };
   status: Result;
   reason: string;
 }

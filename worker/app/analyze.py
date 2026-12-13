@@ -15,6 +15,12 @@ Rules (ALGO_VERSION below; thresholds are in the bundle so anyone can re-check):
      Radar is tested only inside forest: the baseline Sentinel-2 forest mask, or if the baseline is too cloudy,
      a forest mask from the 12 months before the period (so rivers, ponds and tidal flats are left out).
   3. Otherwise -> cloud_gap
+  v8: optical baseline = median of the same season in the previous 3 years, so one dry or wet year does not look
+     like forest loss; the optical rule also needs >= MIN_CLEAN of the parcel comparable with that baseline.
+     Flagged pixels that return to baseline NDVI within 180 days are reverted as false flags; pixels that stay low
+     are confirmed (see loss_history.py). Radar as a confirmation of optical loss was tested and rejected: on the
+     Altamira clearing, VH fell by only 0.3-1.1 dB (felled trees stay on the ground), too close to seasonal change
+     in intact forest (0.2-0.6 dB), so radar still decides only when optical data is not usable.
   v7: loss is judged against the forest that is still standing. Pixels confirmed lost in earlier periods
      (see loss_history.py) are left out of the baseline forest and the radar mask, so one clearing is acted
      on once, and greening after a clearing (pasture, crops) is never counted back as forest.
@@ -43,7 +49,7 @@ from shapely.geometry import mapping, shape
 from . import loss_history
 from .stac_search import load_aoi, open_catalog
 
-ALGO_VERSION = "keepwood-v7"
+ALGO_VERSION = "keepwood-v8"
 # Calibrated 2026-12-08 on the control parcels in dry and rainy months (see docs/CONTROL_PARCELS.md).
 # v3 adds haze handling: v2 read thin cloud missed by SCL as forest loss (Tapajos Jan 2026: 217 ha false loss).
 FOREST_NDVI = 0.75
@@ -60,6 +66,7 @@ MAX_S2_ITEMS = 12           # items read at most (overlapping tiles of one date 
 MAX_S2_DATES = 6            # distinct acquisition dates per composite
 MIN_OBS = 2                 # clean observations (dates) a pixel needs, when the composite has >= 2 dates
 FOREST_MASK_DAYS = 365      # look-back window for the radar forest mask when the baseline is cloudy
+BASELINE_YEARS = 3          # v8: optical baseline = same season in the previous N years
 MAX_AREA_KM2 = 120.0
 PIXEL_M = 10.0
 
@@ -154,10 +161,24 @@ def ndvi(nir, red):
         return (nir - red) / (nir + red)
 
 
-def s2_composite(catalog, geom, grid, start, end):
-    """Median NDVI over distinct dates. Returns (ndvi, items used, clean observation count per pixel)."""
-    cands = items(catalog, "sentinel-2-l2a", geom, start, end, {"eo:cloud_cover": {"lt": 80}})
-    cands.sort(key=lambda it: (it.properties.get("eo:cloud_cover", 100), it.id))
+def yr_back(d: date, k: int) -> date:
+    try:
+        return d.replace(year=d.year - k)
+    except ValueError:  # 29 Feb
+        return d.replace(year=d.year - k, day=28)
+
+
+def s2_composite(catalog, geom, grid, start, end, windows=None):
+    """Median NDVI over distinct dates. Returns (ndvi, items used, clean observation count per pixel).
+    With `windows` (several [start, end] pairs, e.g. the same season in past years) the least cloudy scenes of
+    each window are taken in turn, so every window contributes."""
+    q = {"eo:cloud_cover": {"lt": 80}}
+    key = lambda it: (it.properties.get("eo:cloud_cover", 100), it.id)  # noqa: E731
+    if windows and len(windows) > 1:
+        lists = [sorted(items(catalog, "sentinel-2-l2a", geom, s_, e_, q), key=key) for s_, e_ in windows]
+        cands = [it for group in zip(*[l + [None] * (max(map(len, lists)) - len(l)) for l in lists]) for it in group if it]
+    else:
+        cands = sorted(items(catalog, "sentinel-2-l2a", geom, start, end, q), key=key)
     by_date, used = {}, []
     for it in cands[:MAX_S2_ITEMS]:
         day = it.properties["datetime"][:10]
@@ -292,31 +313,60 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     km2 = area_km2(geom)
     if km2 > MAX_AREA_KM2:
         raise ValueError(f"AOI is {km2:.1f} km2, limit is {MAX_AREA_KM2} km2")
-    baseline_start = baseline_start or period_start - timedelta(days=365)
-    baseline_end = baseline_end or period_end - timedelta(days=365)
+    explicit_baseline = baseline_start is not None and baseline_end is not None
+    baseline_start = baseline_start or yr_back(period_start, 1)
+    baseline_end = baseline_end or yr_back(period_end, 1)
+    # v8: optical baseline = same season in the previous BASELINE_YEARS years (one dry or wet year does not
+    # look like forest loss); radar baseline = the previous year's window.
+    base_windows = [(baseline_start, baseline_end)] if explicit_baseline else \
+        [(yr_back(period_start, k), yr_back(period_end, k)) for k in range(1, BASELINE_YEARS + 1)]
     grid = make_grid(geom)
     cat = open_catalog()
     n_inside = int(grid.inside.sum())
+    shape2 = (grid.height, grid.width)
     aoi_sha = hashlib.sha256(canonical(mapping(geom))).hexdigest()
-    prior, prior_info = loss_history.prior(parcel_id, aoi_sha, period_start, (grid.height, grid.width))
+    prior, hist = loss_history.state(parcel_id, aoi_sha, period_start, shape2)
     prior &= grid.inside
-    prior_info["ha"] = round(float(prior.sum() * grid.pixel_ha), 2)
 
     cur, cur_used, _ = s2_composite(cat, geom, grid, period_start, period_end)
-    base, base_used, _ = s2_composite(cat, geom, grid, baseline_start, baseline_end)
+    base, base_used, _ = s2_composite(cat, geom, grid, baseline_start, baseline_end, windows=base_windows)
     cur_ok = np.isfinite(cur) & grid.inside
     base_ok = np.isfinite(base) & grid.inside
     both = cur_ok & base_ok
-    forest_base = both & (base >= FOREST_NDVI) & ~prior
-    loss = clean_loss(forest_base & ((base - cur) >= NDVI_DROP))
-    s2_patches = patches_ha(loss, grid)
+    forest_all = both & (base >= FOREST_NDVI)
+    forest_base = forest_all & ~prior
+    drop = base - cur
+    # Observations kept for the loss history, independent of earlier loss and of which sensor decides: every
+    # cloud-free pixel that was forest in the baseline is either back (within REVERT_NDVI of the baseline) or not.
+    obs_back = forest_all & (cur >= FOREST_NDVI) & (drop < loss_history.REVERT_NDVI)
+    obs_low = forest_all & ~obs_back
+    candidates = clean_loss(forest_base & (drop >= NDVI_DROP))
     clean_share = round(float(cur_ok.sum() / n_inside), 4)
+    compared_share = round(float(both.sum() / n_inside), 4)
+
+    vh_cache: dict = {}
+
+    def radar_change():
+        if "d" not in vh_cache:
+            vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end)
+            vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end)
+            vh_cache.update(cur=vh_cur, base=vh_base, s1_cur=s1_cur, s1_base=s1_base,
+                            d=(vh_cur - vh_base) if vh_cur is not None and vh_base is not None else None)
+        return vh_cache["d"]
+
+    structural = np.zeros(shape2, bool)
+    sources = {}
+    optical = clean_share >= MIN_CLEAN and compared_share >= MIN_CLEAN and forest_base.sum() > 0
+    loss = candidates if optical else np.zeros(shape2, bool)
+    s2_patches = patches_ha(loss, grid)
 
     s2 = {
         "collection": "sentinel-2-l2a",
         "period_items": cur_used, "baseline_items": base_used,
+        "baseline_windows": [[s_.isoformat(), e_.isoformat()] for s_, e_ in base_windows],
         "clean_share": clean_share,
         "baseline_clean_share": round(float(base_ok.sum() / n_inside), 4),
+        "compared_share": compared_share,
         "compared_ha": round(float(both.sum() * grid.pixel_ha), 2),
         "baseline_forest_ha": round(float(forest_base.sum() * grid.pixel_ha), 2),
         "current_forest_ha": round(float((both & (cur >= FOREST_NDVI)).sum() * grid.pixel_ha), 2),
@@ -327,10 +377,17 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "median_ndvi": round(float(np.nanmedian(cur[cur_ok])), 4) if cur_ok.any() else None,
         "baseline_median_ndvi": round(float(np.nanmedian(base[base_ok])), 4) if base_ok.any() else None,
     }
+    sources["sentinel2"] = s2
 
-    sources = {"sentinel2": s2}
+    def s1_block(extra=None):
+        b = {"collection": "sentinel-1-rtc", "period_items": vh_cache.get("s1_cur", []),
+             "baseline_items": vh_cache.get("s1_base", []),
+             "baseline": [baseline_start.isoformat(), baseline_end.isoformat()]}
+        b.update(extra or {})
+        return b
+
     status, reason = None, None
-    if clean_share >= MIN_CLEAN and forest_base.sum() > 0:
+    if optical:
         if s2["largest_patch_ha"] >= PATCH_HA_MIN or s2["loss_share"] >= LOSS_SHARE_MIN:
             status = "needs_review"
             reason = (f"Sentinel-2: {s2['loss_ha']} ha of new forest loss (NDVI drop >= {NDVI_DROP}), "
@@ -353,13 +410,11 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
             else:
                 radar_mask, mask_src = grid.inside, "whole_parcel"
         radar_mask = radar_mask & ~prior
-        vh_cur, s1_cur = s1_vh_db(cat, geom, grid, period_start, period_end)
-        vh_base, s1_base = s1_vh_db(cat, geom, grid, baseline_start, baseline_end)
-        s1 = {"collection": "sentinel-1-rtc", "period_items": s1_cur, "baseline_items": s1_base,
-              "forest_mask": mask_src}
+        d = radar_change()
+        s1 = s1_block({"forest_mask": mask_src})
         sources["sentinel1"] = s1
-        if vh_cur is not None and vh_base is not None:
-            d = vh_cur - vh_base
+        if d is not None:
+            vh_cur, vh_base = vh_cache["cur"], vh_cache["base"]
             ok = radar_mask & np.isfinite(d)
             rloss = clean_loss(ok & (d <= -VH_DROP_DB))
             rp = patches_ha(rloss, grid)
@@ -374,30 +429,31 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
                 "patch_count": len(rp),
             })
             loss = rloss  # overlay shows the radar loss pixels
+            structural = rloss  # radar loss is structure loss by definition
+            obs_low = obs_low | rloss
             if s1["largest_patch_ha"] >= PATCH_HA_MIN or s1["loss_share"] >= LOSS_SHARE_MIN:
                 status, reason = "needs_review", (f"Sentinel-1: {s1['loss_ha']} ha of new forest loss (VH drop >= {VH_DROP_DB} dB), "
                                                   f"largest patch {s1['largest_patch_ha']} ha")
             else:
                 status, reason = "verified_intact_radar", \
-                    f"Sentinel-2 only {clean_share:.0%} cloud-free; Sentinel-1 shows no new forest loss above the thresholds"
+                    f"Sentinel-2 only {compared_share:.0%} comparable with the baseline; Sentinel-1 shows no new forest loss above the thresholds"
         else:
-            status, reason = "cloud_gap", f"Sentinel-2 only {clean_share:.0%} cloud-free and no Sentinel-1 pair"
+            status, reason = "cloud_gap", f"Sentinel-2 only {compared_share:.0%} comparable with the baseline and no Sentinel-1 pair"
 
     if history_year:
-        hist, hist_used = landsat_composite(cat, geom, grid, date(history_year, 6, 1), date(history_year, 9, 30))
-        if hist is not None:
-            ok = np.isfinite(hist) & grid.inside
+        hist_l, hist_used = landsat_composite(cat, geom, grid, date(history_year, 6, 1), date(history_year, 9, 30))
+        if hist_l is not None:
+            ok = np.isfinite(hist_l) & grid.inside
             sources["landsat_history"] = {
                 "collection": "landsat-c2-l2", "year": history_year, "items": hist_used,
                 "clean_share": round(float(ok.sum() / n_inside), 4),
-                "forest_ha": round(float((ok & (hist >= FOREST_NDVI)).sum() * grid.pixel_ha), 2),
+                "forest_ha": round(float((ok & (hist_l >= FOREST_NDVI)).sum() * grid.pixel_ha), 2),
             }
 
-    # Carbon kept = baseline forest still forest now (or baseline forest when optical is too cloudy);
-    # emitted = Sentinel-2 loss. Unknown when Sentinel-2 could not measure loss this period.
+    # Carbon kept = standing forest minus new loss; emitted = new loss. Unknown when nothing could be measured.
     # Loss below the decision thresholds is treated as noise (counted as 0, not as emissions).
     if status == "needs_review":
-        lost = s2["loss_ha"] if "sentinel1" not in sources else sources["sentinel1"]["loss_ha"]
+        lost = s2["loss_ha"] if optical else sources["sentinel1"]["loss_ha"]
     elif status in ("verified_intact", "verified_intact_radar"):
         lost = 0.0
     else:
@@ -407,8 +463,16 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
     if lost == 0.0 and s2["loss_ha"]:
         carbon["note"] += f" {s2['loss_ha']} ha of NDVI change was below the detection thresholds and is not counted."
 
+    ha = lambda m: round(float((m & grid.inside).sum() * grid.pixel_ha), 2)  # noqa: E731
+    reverted = [{"period": k, "ha": ha(v)} for k, v in sorted(hist["reverted"].items()) if ha(v) > 0]
+    prior_info = {
+        "ha": ha(prior), "confirmed_ha": ha(hist["confirmed_mask"]), "pending_ha": ha(hist["pending_mask"]),
+        "reverted": reverted, "periods": hist["periods"], "mask_sha256": hist["mask_sha256"], "rule": hist["rule"],
+    }
     if prior_info["ha"]:
         reason += f"; {prior_info['ha']} ha of earlier loss excluded"
+    for r in reverted:
+        reason += f"; {r['ha']} ha flagged in {r['period']} returned to forest (probable false flag)"
 
     bundle = {
         "schema": "keepwood.evidence/1",
@@ -417,14 +481,17 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "aoi_sha256": aoi_sha,
         "aoi_area_ha": round(km2 * 100, 2),
         "period": {"start": period_start.isoformat(), "end": period_end.isoformat()},
-        "baseline": {"start": baseline_start.isoformat(), "end": baseline_end.isoformat()},
+        "baseline": {"start": baseline_start.isoformat(), "end": baseline_end.isoformat(),
+                     "optical_windows": [[s_.isoformat(), e_.isoformat()] for s_, e_ in base_windows]},
         "stac_api": "https://planetarycomputer.microsoft.com/api/stac/v1",
         "thresholds": {"forest_ndvi": FOREST_NDVI, "ndvi_drop": NDVI_DROP, "min_clean": MIN_CLEAN,
                        "patch_ha_min": PATCH_HA_MIN, "loss_share_min": LOSS_SHARE_MIN,
-                       "vh_drop_db": VH_DROP_DB, "pixel_m": PIXEL_M, "cloud_buffer_px": CLOUD_BUFFER_PX,
+                       "vh_drop_db": VH_DROP_DB,
+                       "pixel_m": PIXEL_M, "cloud_buffer_px": CLOUD_BUFFER_PX,
                        "min_scene_clean": MIN_SCENE_CLEAN, "haze_blue_max": HAZE_BLUE_MAX, "sieve_px": SIEVE_PX,
                        "min_obs_dates": MIN_OBS, "max_s2_dates": MAX_S2_DATES, "forest_mask_days": FOREST_MASK_DAYS,
-                       "confirm_gap_days": loss_history.CONFIRM_GAP_DAYS},
+                       "baseline_years": BASELINE_YEARS, "revert_days": loss_history.REVERT_DAYS,
+                       "revert_ndvi": loss_history.REVERT_NDVI, "confirm_low_obs": loss_history.CONFIRM_LOW_OBS},
         "prior_loss": prior_info,
         "sources": sources,
         "carbon_estimate": carbon,
@@ -432,15 +499,19 @@ def analyze(aoi_obj: dict, period_start: date, period_end: date,
         "reason": reason,
     }
     digest = hashlib.sha256(canonical(bundle)).hexdigest()
-    if parcel_id and status != "cloud_gap":
-        loss_history.save(parcel_id, aoi_sha, period_start, period_end, loss & grid.inside, status == "needs_review")
+    if parcel_id:
+        flag = (loss if status != "cloud_gap" else np.zeros(shape2, bool)) & grid.inside
+        loss_history.save(parcel_id, aoi_sha, period_start, period_end, {
+            # radar loss is confirmed at once only when it decided Needs Review; scattered radar pixels stay pending
+            "flag": flag, "structural": structural & flag if status == "needs_review" else np.zeros(shape2, bool),
+            "low": obs_low & grid.inside, "back": obs_back & grid.inside})
     return {
         "bundle": bundle,
         "bundle_sha256": digest,
         "overlay": {  # not part of the hash: display only
             "bounds": list(grid.bounds),
             "ndvi_png": png(np.where(grid.inside, cur, np.nan), "ndvi") if cur_ok.any() else None,
-            "loss_png": png(loss, "loss") if loss.any() else None,
+            "loss_png": png(loss & grid.inside, "loss") if loss.any() else None,
             "prior_png": png(prior, "prior") if prior.any() else None,
         },
     }
