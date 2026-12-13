@@ -510,7 +510,13 @@ export default function App() {
           onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), cycleSheet())}>
           <span className="sheet-grip__bar" />
           <div className="sheet-grip__row">
-            <span className="sheet-grip__title">{sheetTitle}</span>
+            <span className="sheet-grip__left">
+              {view.kind !== "intro" && (
+                <IconButton icon="arrowLeft" label="Back" size="sm"
+                  onClick={(e) => { e.stopPropagation(); (history.length ? back : home)(); }} />
+              )}
+              <span className="sheet-grip__title">{sheetTitle}</span>
+            </span>
             <span className="sheet-grip__hint">{sheet === "peek" ? "Details ▲" : sheet === "half" ? "Full ▲" : "Map ▼"}</span>
           </div>
         </div>

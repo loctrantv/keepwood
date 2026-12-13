@@ -77,11 +77,14 @@ function Kpi({ icon, label, value, unit, sub, tone }: { icon: IconName; label: s
 
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
-  const [w, setW] = useState(600);
+  const [w, setW] = useState(320);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setW(Math.max(240, Math.floor(e.contentRect.width))));
+    if (el.clientWidth > 0) setW(Math.max(240, Math.floor(el.clientWidth)));
+    const ro = new ResizeObserver(([e]) => {
+      if (e.contentRect.width > 0) setW(Math.max(240, Math.floor(e.contentRect.width)));
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -112,7 +115,7 @@ function MonthlyChart({ s }: { s: Stats }) {
   const used = STACK.filter((k) => rows.some((r) => r[k.key] > 0));
   return (
     <div ref={ref} className="st-chart" onMouseLeave={() => setHov(null)}>
-      <svg width={w} height={H} role="img" aria-label="Payout periods per month by outcome">
+      <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Payout periods per month by outcome">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={pad.l} x2={w - pad.r} y1={y(t)} y2={y(t)} className={t === 0 ? "st-axis" : "st-grid"} />
@@ -140,7 +143,9 @@ function MonthlyChart({ s }: { s: Stats }) {
                   : <rect key={k.key} x={cx - bw / 2} y={yy} width={bw} height={hgt} fill={k.color} />;
               })}
               {tot > 0 && <text x={cx} y={y(tot) - 6} className="st-cap" textAnchor="middle">{tot}</text>}
-              <text x={cx} y={H - 8} className="st-tick" textAnchor="middle">{monthShort(r.month)}</text>
+              {(w >= 400 || i % 2 === 0 || i === rows.length - 1) && (
+                <text x={cx} y={H - 8} className="st-tick" textAnchor="middle">{monthShort(r.month)}</text>
+              )}
               <rect x={cx - band / 2} y={pad.t} width={band} height={ih + pad.b} fill="transparent"
                 onMouseEnter={() => setHov(i)} onClick={() => setHov((cur) => (cur === i ? null : i))} />
             </g>
@@ -345,14 +350,16 @@ function LossChart({ s }: { s: Stats }) {
   const topLast = top.vals.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
   return (
     <div ref={ref} className="st-chart" onMouseLeave={() => setHov(null)}>
-      <svg width={w} height={H} role="img" aria-label="Forest loss detected per month, hectares">
+      <svg width={w} height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Forest loss detected per month, hectares">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={pad.l} x2={w - pad.r} y1={y(t)} y2={y(t)} className={t === 0 ? "st-axis" : "st-grid"} />
             <text x={pad.l - 8} y={y(t) + 4} className="st-tick" textAnchor="end">{compact(t)}</text>
           </g>
         ))}
-        {months.map((m, i) => <text key={m} x={x(i)} y={H - 8} className="st-tick" textAnchor="middle">{monthShort(m)}</text>)}
+        {months.map((m, i) => (w >= 400 || i % 2 === 0 || i === months.length - 1) ? (
+          <text key={m} x={x(i)} y={H - 8} className="st-tick" textAnchor="middle">{monthShort(m)}</text>
+        ) : null)}
         {hov !== null && <line x1={x(hov)} x2={x(hov)} y1={pad.t} y2={pad.t + ih} className="st-cross" />}
         {series.map((sr) => <path key={sr.r.parcel_id} d={path(sr.vals)} fill="none" stroke={sr.color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />)}
         {series.map((sr) => {
@@ -501,7 +508,7 @@ export default function StatsPage({ onOpenPeriod, onOpenParcel }: { onOpenPeriod
               </div>
             </section>
 
-            <Card title="Parcel × month" icon="layers" subtitle="One cell per payout period. Hover for check details, click to open the period.">
+            <Card title="Parcel × month" icon="layers" subtitle="One cell per payout period. Tap or hover for details, select to open.">
               <Matrix s={s} onOpen={onOpenPeriod} />
             </Card>
 

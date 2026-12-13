@@ -121,9 +121,13 @@ export default function MapTimeline({ parcelId, layers, opacity, onOpacityChange
             </div>
             <div className="mt__subrow">
               {cur && (
-                <span className="mt__pill" style={{ ["--c" as string]: TONE[cur.result] ?? "#94a3b8" }}>
-                  <i />{RESULT_LABEL[cur.result] ?? humanize(cur.result)}
-                  {lossHa != null && lossHa > 0 && <em>· {lossHa} ha</em>}
+                <span className="mt__pill" style={{ ["--c" as string]: TONE[cur.result] ?? "#94a3b8" }}
+                  title={`${RESULT_LABEL[cur.result] ?? humanize(cur.result)}${lossHa != null && lossHa > 0 ? ` · ${lossHa} ha` : ""}`}>
+                  <i />
+                  <span className="mt__pill-txt">
+                    {RESULT_LABEL[cur.result] ?? humanize(cur.result)}
+                    {lossHa != null && lossHa > 0 && <em> · {lossHa} ha</em>}
+                  </span>
                 </span>
               )}
               {note && <span className="mt__note" title={note}>· {note}</span>}

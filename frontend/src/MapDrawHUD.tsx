@@ -62,11 +62,11 @@ export default function MapDrawHUD({
   }, [points.length, closed, onCancel, onUndo, onToggleClosed]);
 
   const hint = !points.length
-    ? "Click on the map to place the first corner, or upload a .geojson boundary"
+    ? "Tap or click on the map to place the first corner, or upload a .geojson boundary"
     : !ready
-      ? `Click to add corners (${3 - points.length} more needed)`
+      ? `Add corners on the map (${3 - points.length} more needed)`
       : !closed
-        ? "Click the first vertex or double-click to close · Drag any vertex to refine · Right-click to remove"
+        ? "Select the first vertex to close · Drag any vertex to refine"
         : "Boundary closed · Drag any vertex to fine-tune, then name and save";
 
   const areaTone = !ready ? "neutral" : areaValid ? "ok" : "bad";

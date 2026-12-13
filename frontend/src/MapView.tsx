@@ -452,8 +452,9 @@ export default function MapView(p: Props) {
     m.fitBounds([[b[0], b[1]], [b[2], b[3]]] as LngLatBoundsLike, { padding: { top: 80, bottom: 100, left: 80, right: 80 }, duration: 1000, maxZoom: 11 });
   }
 
-  // Fly to the selected parcel whenever selection changes.
-  useEffect(() => { fitSelected(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [p.selectedId]);
+  // Fly to the selected parcel whenever selection changes, and close any open basemap menu.
+  useEffect(() => { setBmOpen(false); fitSelected(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [p.selectedId]);
+  useEffect(() => { if (p.drawing) setBmOpen(false); }, [p.drawing]);
 
   return (
     <>
